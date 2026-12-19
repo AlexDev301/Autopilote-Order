@@ -84,6 +84,25 @@ export function xpathMatch(mode: 'starts' | 'contains', value: string | null | u
   return `${mode === 'starts' ? 'starts-with' : 'contains'}(${node}, ${xpathLiteral(v)})`;
 }
 
+/**
+ * Условие XPath для строки города в списке сайта - по частям, а не по всей строке: сайты пишут тёзок по-разному,
+ * например Opt-Drop: «Десна (Вінницька обл.) (селище міського типу) Вінницька область», а у одиночных -
+ * «Томилівка (село) Київська область». Условие: текст начинается с названия (дальше - пробел или конец),
+ * содержит тип «(селище міського типу)» и область «Вінницька». Апостроф любого вида, пусто - false().
+ */
+export function xpathCityMatch(c: CityParts | null) {
+  const norm = (v: string | null | undefined) => v?.replace(/\s+/g, ' ').trim().replace(APOSTROPHES, "'") || null;
+  const name = norm(c?.description);
+  if (!name) return 'false()';
+  const node = `translate(normalize-space(.), "’ʼ‘\`ʹ′", "''''''")`;
+  const parts = [`(${node} = ${xpathLiteral(name)} or starts-with(${node}, ${xpathLiteral(`${name} `)}))`];
+  const type = norm(c?.typeDescription);
+  if (type) parts.push(`contains(${node}, ${xpathLiteral(`(${type})`)})`);
+  const area = norm(c?.areaDescription);
+  if (area) parts.push(`contains(${node}, ${xpathLiteral(area)})`);
+  return parts.join(' and ');
+}
+
 /** Запрос к API Новой почты */
 async function npCall<T>(modelName: string, calledMethod: string, props: Record<string, string>): Promise<{ data: T[]; total: number | null }> {
   const res = await fetch(NP_URL, {
@@ -288,9 +307,16 @@ async function loadAll<T>(
  * нет в базе - один запрос к НП. null - не нашли (шаблон тогда выбирает город по названию).
  */
 export async function cityLabelByRef(cityRef: string | null | undefined) {
+  return cityLabel(await cityByRef(cityRef));
+}
+
+type CityParts = { description: string; typeDescription: string | null; areaDescription: string | null };
+
+/** Населённый пункт по коду из заявки: из справочника в базе; нет в базе - один запрос к НП. null - не нашли */
+export async function cityByRef(cityRef: string | null | undefined): Promise<CityParts | null> {
   if (!cityRef) return null;
   const row = await prisma.npCity.findUnique({ where: { ref: cityRef } });
-  if (row) return cityLabel(row);
+  if (row) return row;
   if (!isLookupEnabled()) return null;
   try {
     const c = (await getCities({ Ref: cityRef, Limit: '5', Page: '1' })).data.find(x => x.Ref === cityRef);
@@ -302,7 +328,7 @@ export async function cityLabelByRef(cityRef: string | null | undefined) {
       areaDescription: c.AreaDescription?.trim() || null
     };
     await prisma.npCity.upsert({ where: { ref: cityRef }, create: r, update: { ...r, fetchedAt: new Date() } });
-    return cityLabel(r);
+    return r;
   } catch (err) {
     console.warn(`[novaposhta] город ${cityRef}: ${(err as Error).message}`);
     return null;

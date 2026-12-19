@@ -135,6 +135,15 @@ describe.skipIf(!HAS_TEST_DB)('Справочник Новой почты', () =
     expect((await np.status()).lastError).toMatch(/неполная \(отделения: получено 1000 из 3000\)/);
   });
 
+  it('xpathCityMatch: тёзки различаются по области, похожие названия не подходят', () => {
+    const m = np.xpathCityMatch({ description: 'Десна', typeDescription: 'селище міського типу', areaDescription: 'Вінницька' });
+    expect(m).toContain(`starts-with(translate(normalize-space(.), "’ʼ‘\`ʹ′", "''''''"), 'Десна ')`);
+    expect(m).toContain(`contains(translate(normalize-space(.), "’ʼ‘\`ʹ′", "''''''"), '(селище міського типу)')`);
+    expect(m).toContain(`'Вінницька')`);
+    expect(np.xpathCityMatch({ description: "Кам’янське", typeDescription: null, areaDescription: null })).toContain(`concat('Кам', "'", 'янське')`);
+    expect(np.xpathCityMatch(null)).toBe('false()');
+  });
+
   it('xpathMatch: апостроф целиком и любого вида, пусто - false()', () => {
     expect(np.xpathMatch('starts', "Кам'янське (місто) Дніпропетровська область")).toBe(
       `starts-with(translate(normalize-space(.), "’ʼ‘\`ʹ′", "''''''"), concat('Кам', "'", 'янське (місто) Дніпропетровська область'))`

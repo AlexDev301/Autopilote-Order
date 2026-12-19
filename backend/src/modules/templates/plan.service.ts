@@ -219,7 +219,8 @@ export async function buildPlan(orderId: number, auth?: AuthContext, opts: { kin
   });
 
   // Строка города по коду из заявки («Київ (місто) Київська область») - для точного выбора города, в т.ч. сёл-тёзок
-  const npCityLabel = await novaposhta.cityLabelByRef(order.deliveryCityRef ?? null);
+  const npCity = await novaposhta.cityByRef(order.deliveryCityRef ?? null);
+  const npCityLabel = novaposhta.cityLabel(npCity);
   // Не нашли по коду - шаблон выберет по названию (или остановится): оператор должен это видеть
   if (order.deliveryCityRef && !npCityLabel) {
     warnings.push(`Город по коду из заявки не найден в справочнике Новой почты (${order.deliveryCity ?? 'без названия'}): точный выбор города невозможен`);
@@ -251,7 +252,8 @@ export async function buildPlan(orderId: number, auth?: AuthContext, opts: { kin
     'delivery.cityLabelPrefix': novaposhta.branchPrefix(npCityLabel),
     'delivery.cityRef': order.deliveryCityRef ?? null,
     // Готовые условия XPath (апостроф не обрезается; пусто - false(), шаг не кликнет случайную строку)
-    'delivery.cityLabelMatch': novaposhta.xpathMatch('starts', npCityLabel),
+    // По частям (название + тип + область): у тёзок сайт добавляет область в скобках после названия
+    'delivery.cityLabelMatch': novaposhta.xpathCityMatch(npCity),
     'delivery.branchNameMatch': novaposhta.xpathMatch('starts', npBranchName),
     'delivery.cityMatch': novaposhta.xpathMatch('contains', order.deliveryCity),
     'delivery.kind': order.deliveryKind,

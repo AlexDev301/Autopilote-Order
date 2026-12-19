@@ -50,6 +50,9 @@ const varName = z.string().regex(/^[a-zA-Z][a-zA-Z0-9_]{0,39}$/, 'Имя пер�
 
 /** Настройки по действию: проверяются отдельно, чтобы ошибка указывала на конкретное поле */
 const optionsByAction: Partial<Record<string, z.ZodType>> = {
+  // autocomplete: false - только ввести текст, подсказку НЕ выбирать (её выбирают следующие шаги по точному условию,
+  // например город по названию + типу + области). По умолчанию исполнитель выбирает совпадающую подсказку сам
+  FILL: z.looseObject({ autocomplete: z.boolean().optional() }),
   READ: z.looseObject({ var: varName.optional(), report: z.boolean().optional() }),
   COUNT: z.looseObject({ var: varName, report: z.boolean().optional() }),
   REPEAT: z.looseObject({

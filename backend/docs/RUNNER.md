@@ -417,6 +417,13 @@ run_step(step):
 3. Сайт не открылся / таймаут сети до оформления → `placement {success:false, retryable:true, reason:"OTHER"}`.
 4. Неверный логин/пароль (остались на странице входа, видно сообщение об ошибке) → `DELETE /suppliers/:id/cookies`, `placement {success:false, reason:"AUTH_FAILED"}`.
 5. Цена у поставщика другая / нет в наличии (видно на странице товара) → `unavailable`.
+6. **Шаг с `options.failReason`** (шаг-остановка шаблона «ОШИБКА: …», обычно `WAIT_FOR #autoorder-stop-order`) не удался - это
+   не поломка сайта, `template-mismatch` **не** слать:
+   - `OUT_OF_STOCK` / `NOT_FOUND` / `PRICE_CHANGED` → скриншот → `POST /orders/:id/unavailable {"items": [{"itemId": <текущий товар>, "reason": <failReason>}]}`.
+     Текущий товар - тот, для которого выполняется страница товара (`plan.search.items[]`) или блок `FOR_EACH_ITEM`.
+     Если шаг не относится к конкретному товару - `placement {success:false, reason:<failReason, NOT_FOUND → OUT_OF_STOCK>, error:"<name шага>"}`;
+   - `OTHER` → `placement {success:false, reason:"OTHER", error:"<name шага>"}` (имя шага - понятная причина: «ОШИБКА: Способ оплаты не Післяплата»).
+   Без `failReason` - как п. 1 (`template-mismatch` + `SITE_CHANGED`).
 
 ### 7.5 Всплывающие окна (`plan.popups`)
 

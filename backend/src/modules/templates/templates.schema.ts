@@ -53,6 +53,10 @@ const optionsByAction: Partial<Record<string, z.ZodType>> = {
   // autocomplete: false - только ввести текст, подсказку НЕ выбирать (её выбирают следующие шаги по точному условию,
   // например город по названию + типу + области). По умолчанию исполнитель выбирает совпадающую подсказку сам
   FILL: z.looseObject({ autocomplete: z.boolean().optional() }),
+  // failReason - шаг-остановка («ОШИБКА: …», ждёт несуществующий #autoorder-stop-order): не удался - это не поломка сайта,
+  // а причина. OUT_OF_STOCK / NOT_FOUND / PRICE_CHANGED - исполнитель шлёт unavailable по текущему товару;
+  // OTHER - placement {success:false, reason:"OTHER"}. Без failReason - как раньше (template-mismatch, SITE_CHANGED)
+  WAIT_FOR: z.looseObject({ failReason: z.enum(['OUT_OF_STOCK', 'NOT_FOUND', 'PRICE_CHANGED', 'OTHER']).optional() }),
   READ: z.looseObject({ var: varName.optional(), report: z.boolean().optional() }),
   COUNT: z.looseObject({ var: varName, report: z.boolean().optional() }),
   REPEAT: z.looseObject({

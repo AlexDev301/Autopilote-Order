@@ -249,7 +249,9 @@ type UpsertResult = {
  * даже если в CRM она не менялась. Задание в работе у исполнителя не меняется - как при обычной синхронизации.
  */
 export async function resyncOne(crmId: string) {
-  const res = await sd.listOrders({ page: 1, limit: 5, filter: { id: crmId } }, { manual: true });
+  // SalesDrive фильтрует номер заявки только диапазоном: filter[id][from] / filter[id][to].
+  // Простой filter[id]=N он молча игнорирует и отдаёт последние заявки - нужной среди них нет («не найдена»)
+  const res = await sd.listOrders({ page: 1, limit: 5, filter: { id: { from: crmId, to: crmId } } }, { manual: true });
   const raw = res.data.find(r => String((r as { id?: unknown }).id) === String(crmId));
   if (!raw) throw HttpError.notFound(`Заявка #${crmId} не найдена в CRM`);
   const parsed = sdOrderSchema.safeParse(raw);

@@ -999,13 +999,18 @@ BlackBox вынесен из вкладок SalesDrive CRM в отдельный
 
 ### PDF ТТН из SalesDrive
 
-Только для заданий «по нашей ТТН, номер + PDF» (см. выше): когда в задании появляется ТТН, сервис сам скачивает PDF по ссылке
-**способа доставки заказа** (панель → Настройки → «PDF ТТН по способам доставки», поле `ttnPdfUrl` в `/api/delivery-methods`):
-`{base}` - адрес SalesDrive, `{ttn}` - номер. Без своей ссылки для Новой почты берётся `SALESDRIVE_TTN_PDF_URL`:
+Только для заданий «по нашей ТТН, номер + PDF» (см. выше): когда в задании появляется ТТН, сервис сам скачивает PDF.
+Ссылка - общая `SALESDRIVE_TTN_PDF_URL` (миграция `20261225000000_delivery_pdf_code`):
 
 ```
-{SALESDRIVE_URL}/nova-poshta/print-marking/{ttn}/1/?formId=1
+{base}/{delivery_code}/print-marking/{ttn}/1/?formId=1
 ```
+
+`{base}` - адрес SalesDrive, `{ttn}` - номер, `{delivery_code}` - **код страницы службы доставки** в SalesDrive, задаётся у каждого
+способа доставки (панель → Настройки → «PDF ТТН по способам доставки», поле `ttnPdfCode` в `/api/delivery-methods`):
+`nova-poshta`, `ukrposhta` и т.д. Для Новой почты без кода - `nova-poshta`; у остальных без кода PDF не скачивается (файл загружают вручную).
+У способа можно задать и **свою полную ссылку** (`ttnPdfUrl`) - она важнее кода. Старая общая ссылка без `{delivery_code}`
+(`{base}/nova-poshta/...`) работает, как раньше, только для Новой почты - замените её или оставьте переменную пустой.
 
 Для остальных служб без ссылки PDF не скачивается (в задании - `ttnPdfLastError`, файл загружают вручную).
 
@@ -1018,7 +1023,7 @@ BlackBox вынесен из вкладок SalesDrive CRM в отдельный
 | POST | `/api/orders/:id/ttn-file/fetch` | скачать PDF из SalesDrive сейчас |
 | GET | `/api/orders/:id/ttn-file` | 302 на PDF ТТН |
 
-Ссылка по умолчанию (Новая почта) - `SALESDRIVE_TTN_PDF_URL`. Если ссылка начнёт требовать авторизацию - `SALESDRIVE_TTN_PDF_SEND_API_KEY=true`:
+Если ссылка начнёт требовать авторизацию - `SALESDRIVE_TTN_PDF_SEND_API_KEY=true`:
 ключ API уходит только на адрес SalesDrive, ссылки способов доставки на другие сайты его не получают.
 
 Загруженный файл можно привязать по `key`: `ttnFileKey` в `/orders/:id/ttn`, `screenshotKey` в `/placement` и `/marketplace`, `screenshotKeys` в `POST /tickets`.

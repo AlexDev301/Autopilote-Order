@@ -18,6 +18,15 @@ export const createDeliveryMethodSchema = z.object({
     .refine(v => v.includes('{ttn}'), 'В ссылке нужен {ttn} - на его место подставится номер ТТН')
     .refine(v => /^(https?:\/\/|\{base\})/.test(v), 'Ссылка должна начинаться с http(s):// или {base}')
     .nullable()
+    .optional(),
+  // Код страницы службы доставки в SalesDrive для {delivery_code} в общей ссылке на PDF (SALESDRIVE_TTN_PDF_URL):
+  // nova-poshta, ukrposhta, ... Пусто - для Новой почты nova-poshta, для остальных PDF не скачивается (если нет своей ссылки)
+  ttnPdfCode: z
+    .string()
+    .trim()
+    .max(60)
+    .regex(/^[a-z0-9][a-z0-9_-]*$/i, 'Код страницы: латиница, цифры, - и _ (как в адресе SalesDrive, например ukrposhta)')
+    .nullable()
     .optional()
 });
 export const updateDeliveryMethodSchema = createDeliveryMethodSchema.partial();

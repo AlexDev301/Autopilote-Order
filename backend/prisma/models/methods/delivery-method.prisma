@@ -5,6 +5,8 @@ model DeliveryMethod {
   isActive  Boolean  @default(true) @map("is_active")
   // Ссылка на PDF ТТН: {base} - адрес SalesDrive, {ttn} - номер. Пусто: для Новой почты - SALESDRIVE_TTN_PDF_URL из .env
   ttnPdfUrl String?  @map("ttn_pdf_url")
+  // Код страницы службы в SalesDrive для {delivery_code} в ссылке на PDF: nova-poshta, ukrposhta, ...
+  ttnPdfCode String? @map("ttn_pdf_code")
   createdAt DateTime @default(now())
   //links
   orders    Order[]

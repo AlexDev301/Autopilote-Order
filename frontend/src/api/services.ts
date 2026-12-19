@@ -355,8 +355,8 @@ export const serviceOrdersApi = {
 export const dictionariesApi = {
   deliveryMethods: () => http.get<DictionaryItem[]>('/delivery-methods').then(r => r.data),
   /** Ссылка на PDF ТТН способа доставки ({base}, {ttn}); null - по умолчанию */
-  setDeliveryPdfUrl: (id: number, ttnPdfUrl: string | null) =>
-    http.patch<DictionaryItem>(`/delivery-methods/${id}`, { ttnPdfUrl }).then(r => r.data),
+  setDeliveryPdf: (id: number, body: { ttnPdfUrl: string | null; ttnPdfCode: string | null }) =>
+    http.patch<DictionaryItem>(`/delivery-methods/${id}`, body).then(r => r.data),
   paymentMethods: () => http.get<DictionaryItem[]>('/payment-methods').then(r => r.data)
 };
 

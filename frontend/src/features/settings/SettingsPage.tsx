@@ -34,6 +34,11 @@ import type { BlackboxSettings, CrmStatusItem, RefusalMonitoringSettings, Settin
 import { PageHeader, QueryError } from '@/components/ui';
 import { useAuth } from '@/features/auth/auth-context';
 
+/** Ключ формы по содержимому данных с сервера: меняется только когда сами значения изменились */
+function contentKey(...parts: unknown[]) {
+  return JSON.stringify(parts);
+}
+
 export default function SettingsPage() {
   const settings = useQuery({ queryKey: qk.settings.all, queryFn: settingsApi.get });
   const { hasRole } = useAuth();
@@ -55,32 +60,45 @@ export default function SettingsPage() {
       {settings.isError && <QueryError error={settings.error} onRetry={() => void settings.refetch()} />}
       {settings.data && (
         <Stack gap="lg">
-          {/* key: после сохранения формы пересоздаются с новыми значениями с сервера */}
-          <CrmStatusesCard key={`s-${settings.dataUpdatedAt}`} settings={settings.data} readOnly={readOnly} />
+          {/* key - по содержимому своей части настроек: после сохранения форма пересоздаётся с новыми значениями,
+              а фоновая перезагрузка (возврат во вкладку браузера) несохранённые правки не сбрасывает */}
+          <CrmStatusesCard
+            key={`s-${contentKey(settings.data.crmStatuses, settings.data.meta.crmStatusRoles)}`}
+            settings={settings.data}
+            readOnly={readOnly}
+          />
           <RefusalCard
-            key={`r-${settings.dataUpdatedAt}`}
+            key={`r-${contentKey(settings.data.refusalMonitoring)}`}
             value={settings.data.refusalMonitoring}
             readOnly={readOnly}
           />
           <MethodGroupsCard
-            key={`g-${settings.dataUpdatedAt}`}
+            key={`g-${contentKey(settings.data.methodGroups)}`}
             value={settings.data.methodGroups}
             readOnly={readOnly}
           />
-          <TtnPdfUrlsCard readOnly={readOnly} />
+          <TtnPdfUrlsCard
+            template={settings.data.meta.ttnPdfUrlTemplate}
+            npCode={settings.data.meta.ttnPdfDefaultNpCode}
+            readOnly={readOnly}
+          />
           <NovaPoshtaCard readOnly={readOnly} />
           <ScreenshotRotationCard
-            key={`sr-${settings.dataUpdatedAt}`}
+            key={`sr-${contentKey(settings.data.screenshotRotation)}`}
             value={settings.data.screenshotRotation}
             readOnly={readOnly}
           />
           <BlackboxCard
-            key={`b-${settings.dataUpdatedAt}`}
+            key={`b-${contentKey(settings.data.blackbox, settings.data.meta.blackboxConfigured)}`}
             value={settings.data.blackbox}
             configured={settings.data.meta.blackboxConfigured}
             readOnly={readOnly}
           />
-          <TaskStatusValuesCard key={`t-${settings.dataUpdatedAt}`} settings={settings.data} readOnly={readOnly} />
+          <TaskStatusValuesCard
+            key={`t-${contentKey(settings.data.crmTaskStatusValues, settings.data.meta.crmTaskStatuses)}`}
+            settings={settings.data}
+            readOnly={readOnly}
+          />
         </Stack>
       )}
     </>

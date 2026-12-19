@@ -6,13 +6,18 @@ import * as files from '@/modules/files/files.service';
 import * as tickets from '@/modules/tickets/tickets.service';
 import { HttpError } from '@/shared/errors/http-error';
 
-// PDF ТТН из SalesDrive (или другого сайта) по ссылке способа доставки:
-//   delivery_methods.ttn_pdf_url, напр. {base}/nova-poshta/print-marking/{ttn}/1/?formId=1;
-//   без своей ссылки для Новой почты - SALESDRIVE_TTN_PDF_URL из .env.
+// PDF ТТН из SalesDrive (или другого сайта). Ссылка для задания:
+//   1) своя ссылка способа доставки (delivery_methods.ttn_pdf_url), если задана;
+//   2) иначе общая SALESDRIVE_TTN_PDF_URL, например {base}/{delivery_code}/print-marking/{ttn}/1/?formId=1,
+//      где {delivery_code} - код страницы службы у способа доставки (delivery_methods.ttn_pdf_code),
+//      для Новой почты без кода - nova-poshta. Нет кода (и это не Новая почта) - ссылки нет.
+//   Старая общая ссылка без {delivery_code} (с nova-poshta в адресе) - только для Новой почты, как раньше.
 // Скачиваем, проверяем, что это PDF, и кладём в S3 (kind=TTN) - ссылка уходит BAS в ttnFileDownloadUrl.
 // Только для заданий «отправка по нашей ТТН» с требованием файла (ttnMode=OWN_TTN, ttnFileRequired).
 
 const MAX_PDF_BYTES = 20 * 1024 * 1024;
+/** Код страницы Новой почты в SalesDrive - по умолчанию для {delivery_code} */
+export const NP_PDF_CODE = 'nova-poshta';
 
 export function isTtnPdfEnabled() {
   return env.SALESDRIVE_TTN_PDF_ENABLED && isS3Configured();
@@ -24,18 +29,24 @@ export function ttnPdfUrl(ttn: string, template: string = env.SALESDRIVE_TTN_PDF
   return template.replace('{base}', base).replace('{ttn}', encodeURIComponent(ttn));
 }
 
+type MethodPdf = { ttnPdfUrl: string | null; ttnPdfCode?: string | null } | null;
+
 /**
- * Шаблон ссылки на PDF для задания: у способа доставки своя ссылка (панель → Настройки → PDF ТТН),
- * иначе для Новой почты - SALESDRIVE_TTN_PDF_URL из .env. null - ссылки нет, PDF не скачать.
+ * Шаблон ссылки на PDF для задания: своя ссылка способа доставки, иначе общая SALESDRIVE_TTN_PDF_URL
+ * с кодом страницы службы ({delivery_code}). null - ссылки нет, PDF не скачать.
  */
-export function pdfUrlTemplateFor(order: { deliveryProvider: string | null; deliveryMethod: { ttnPdfUrl: string | null } | null }) {
+export function pdfUrlTemplateFor(order: { deliveryProvider: string | null; deliveryMethod: MethodPdf }) {
   if (order.deliveryMethod?.ttnPdfUrl) return order.deliveryMethod.ttnPdfUrl;
-  return supportsCarrier(order.deliveryProvider) ? env.SALESDRIVE_TTN_PDF_URL : null;
+  const general = env.SALESDRIVE_TTN_PDF_URL;
+  if (!general.includes('{delivery_code}')) return supportsCarrier(order.deliveryProvider) ? general : null;
+  const code = order.deliveryMethod?.ttnPdfCode || (supportsCarrier(order.deliveryProvider) ? NP_PDF_CODE : null);
+  return code ? general.replace('{delivery_code}', code) : null;
 }
 
-const NO_URL = 'Для способа доставки этого заказа не задана ссылка на PDF ТТН (Настройки → PDF ТТН по способам доставки)';
+const NO_URL =
+  'Для способа доставки этого заказа не задан код страницы или ссылка на PDF ТТН (Настройки → PDF ТТН по способам доставки)';
 
-/** Шаблон ссылки - только для Новой Почты */
+/** Новая почта - для неё код страницы по умолчанию (nova-poshta) */
 export function supportsCarrier(deliveryProvider: string | null) {
   return carrierFromProvider(deliveryProvider) === 'novaposhta';
 }
@@ -122,7 +133,7 @@ export async function fetchForOrder(orderId: number, opts: { force?: boolean } =
       ttnPdfAttempts: true,
       ttnMode: true,
       ttnFileRequired: true,
-      deliveryMethod: { select: { ttnPdfUrl: true } }
+      deliveryMethod: { select: { ttnPdfUrl: true, ttnPdfCode: true } }
     }
   });
   if (!order) throw HttpError.notFound('Order not found');
@@ -195,7 +206,7 @@ export async function schedule(orderId: number) {
       ttnFileKey: true,
       ttnMode: true,
       ttnFileRequired: true,
-      deliveryMethod: { select: { ttnPdfUrl: true } }
+      deliveryMethod: { select: { ttnPdfUrl: true, ttnPdfCode: true } }
     }
   });
   if (!order?.deliveryNumber || order.ttnFileKey || order.ttnMode !== 'OWN_TTN' || !order.ttnFileRequired) return;

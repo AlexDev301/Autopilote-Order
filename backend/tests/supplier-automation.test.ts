@@ -23,6 +23,28 @@ describe('Ссылка на PDF ТТН по способу доставки', ()
     expect(ttnPdf.pdfUrlTemplateFor({ deliveryProvider: 'ukrposhta', deliveryMethod: null })).toBeNull();
     expect(ttnPdf.ttnPdfUrl('20450001', 'https://x.test/p/{ttn}.pdf')).toBe('https://x.test/p/20450001.pdf');
   });
+  it('{delivery_code}: код страницы способа доставки; Новая почта без кода - nova-poshta; без кода - ссылки нет', async () => {
+    const { env } = await import('@/config/env');
+    const before = env.SALESDRIVE_TTN_PDF_URL;
+    env.SALESDRIVE_TTN_PDF_URL = '{base}/{delivery_code}/print-marking/{ttn}/1/?formId=1';
+    try {
+      const t = (provider: string | null, method: { ttnPdfUrl: string | null; ttnPdfCode?: string | null } | null) =>
+        ttnPdf.pdfUrlTemplateFor({ deliveryProvider: provider, deliveryMethod: method });
+      expect(t('ukrposhta', { ttnPdfUrl: null, ttnPdfCode: 'ukrposhta' })).toBe('{base}/ukrposhta/print-marking/{ttn}/1/?formId=1');
+      expect(t('novaposhta', { ttnPdfUrl: null, ttnPdfCode: null })).toBe('{base}/nova-poshta/print-marking/{ttn}/1/?formId=1');
+      // Свой код у способа Новой почты (например, другая страница) - важнее значения по умолчанию
+      expect(t('novaposhta', { ttnPdfUrl: null, ttnPdfCode: 'np-express' })).toBe('{base}/np-express/print-marking/{ttn}/1/?formId=1');
+      expect(t('meest', { ttnPdfUrl: null, ttnPdfCode: null })).toBeNull();
+      // Своя полная ссылка важнее кода
+      expect(t('ukrposhta', { ttnPdfUrl: 'https://x.test/{ttn}', ttnPdfCode: 'ukrposhta' })).toBe('https://x.test/{ttn}');
+      // Старая общая ссылка без {delivery_code} - только Новая почта, как раньше
+      env.SALESDRIVE_TTN_PDF_URL = '{base}/nova-poshta/print-marking/{ttn}/1/?formId=1';
+      expect(t('ukrposhta', { ttnPdfUrl: null, ttnPdfCode: 'ukrposhta' })).toBeNull();
+      expect(t('novaposhta', null)).toBe('{base}/nova-poshta/print-marking/{ttn}/1/?formId=1');
+    } finally {
+      env.SALESDRIVE_TTN_PDF_URL = before;
+    }
+  });
   it('ключ статуса без регистра, пробелов и точки в конце', () => {
     expect(statuses.statusKey('  Скасовано. ')).toBe(statuses.statusKey('скасовано'));
   });

@@ -828,6 +828,10 @@ export interface Settings {
     crmTaskStatuses: { code: string; label: string; description: string }[];
     /** Ключ BlackBox задан в env сервера */
     blackboxConfigured: boolean;
+    /** Общая ссылка на PDF ТТН (SALESDRIVE_TTN_PDF_URL), например {base}/{delivery_code}/print-marking/{ttn}/1/?formId=1 */
+    ttnPdfUrlTemplate: string;
+    /** Код страницы Новой почты по умолчанию (nova-poshta) */
+    ttnPdfDefaultNpCode: string;
   };
 }
 
@@ -991,8 +995,10 @@ export interface DictionaryItem {
   crmId: number | null;
   isActive: boolean;
   createdAt: ISODate;
-  /** Только у способов доставки: ссылка на PDF ТТН ({base}, {ttn}) */
+  /** Только у способов доставки: своя полная ссылка на PDF ТТН ({base}, {ttn}) */
   ttnPdfUrl?: string | null;
+  /** Только у способов доставки: код страницы службы в SalesDrive для {delivery_code} (nova-poshta, ukrposhta…) */
+  ttnPdfCode?: string | null;
 }
 
 export interface TelegramLink {

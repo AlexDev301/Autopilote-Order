@@ -1235,11 +1235,13 @@ POST /orders/:id/marketplace            только если TTN_RECEIVED («А
 | GET | `/delivery-methods/crm/:id` | по ID в CRM |
 | GET | `/delivery-methods/:id` | по ID |
 | POST | `/delivery-methods` | `{ "name": "Нова Пошта", "crmId": 1, "isActive": true }` |
-| PATCH | `/delivery-methods/:id` | частично; `{ "ttnPdfUrl": "{base}/ukrposhta/print/{ttn}" }` - ссылка на PDF ТТН этого способа |
+| PATCH | `/delivery-methods/:id` | частично; `{ "ttnPdfCode": "ukrposhta" }` - код страницы для `{delivery_code}`; `{ "ttnPdfUrl": "{base}/ukrposhta/print/{ttn}" }` - своя ссылка на PDF ТТН |
 | DELETE | `/delivery-methods/:id` | удалить |
 
 `ttnPdfUrl` - откуда скачивать PDF нашей ТТН, если поставщику нужен файл: `{base}` - адрес SalesDrive, `{ttn}` - номер (обязателен),
-начало - `http(s)://` или `{base}`, иначе **400**. `null` - по умолчанию: для Новой почты `SALESDRIVE_TTN_PDF_URL`, для остальных PDF не скачивается.
+начало - `http(s)://` или `{base}`, иначе **400**. `null` - общая `SALESDRIVE_TTN_PDF_URL` с кодом страницы.
+`ttnPdfCode` - код страницы службы в SalesDrive для `{delivery_code}` (латиница, цифры, `-`, `_`; иначе **400**). `null`: для Новой почты
+`nova-poshta`, для остальных PDF не скачивается (если нет своей ссылки).
 
 ### Способы оплаты - `/payment-methods`
 

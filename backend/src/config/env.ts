@@ -91,7 +91,8 @@ const envSchema = z.object({
   // Скачивать PDF ТТН Новой Почты из SalesDrive и сохранять в S3
   SALESDRIVE_TTN_PDF_ENABLED: bool.default(true),
   // Шаблон ссылки: {base} - SALESDRIVE_URL, {ttn} - номер ТТН
-  SALESDRIVE_TTN_PDF_URL: z.string().default('{base}/nova-poshta/print-marking/{ttn}/1/?formId=1'),
+  // {delivery_code} - код страницы службы доставки (Настройки → PDF ТТН по способам доставки), для Новой почты по умолчанию nova-poshta
+  SALESDRIVE_TTN_PDF_URL: z.string().default('{base}/{delivery_code}/print-marking/{ttn}/1/?formId=1'),
   // Передавать X-Api-Key при скачивании (если ссылка перестанет открываться без авторизации)
   SALESDRIVE_TTN_PDF_SEND_API_KEY: bool.default(false),
   SALESDRIVE_TTN_PDF_MAX_ATTEMPTS: z.coerce.number().int().min(1).max(50).default(10),

@@ -1,4 +1,17 @@
-import { ActionIcon, Alert, Card, Group, Skeleton, Stack, Table, Text, TextInput, Title, Tooltip } from '@mantine/core';
+import {
+  ActionIcon,
+  Alert,
+  Card,
+  Code,
+  Group,
+  Skeleton,
+  Stack,
+  Table,
+  Text,
+  TextInput,
+  Title,
+  Tooltip
+} from '@mantine/core';
 import { IconCheck, IconFileTypePdf, IconInfoCircle } from '@tabler/icons-react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { AxiosError } from 'axios';
@@ -9,30 +22,53 @@ import { dictionariesApi } from '@/api/services';
 import type { DictionaryItem } from '@/api/types';
 import { QueryError } from '@/components/ui';
 
-/** Ошибка поля ttnPdfUrl из ответа сервера (400) */
-function urlError(e: unknown): string | null {
-  if (!(e instanceof AxiosError)) return null;
+/** Ошибки полей ttnPdfUrl / ttnPdfCode из ответа сервера (400) */
+function fieldErrors(e: unknown): { url?: string; code?: string; other?: string } {
+  if (!(e instanceof AxiosError)) return { other: 'Не сохранено' };
   const body = (e.response?.data as { errors?: { body?: Record<string, string[]> } } | undefined)?.errors?.body;
-  return body?.ttnPdfUrl?.[0] ?? null;
+  const url = body?.ttnPdfUrl?.[0];
+  const code = body?.ttnPdfCode?.[0];
+  return url || code ? { url, code } : { other: 'Не сохранено' };
 }
 
 /**
- * Ссылки на PDF ТТН для каждого способа доставки. PDF скачивается, когда поставщику нужен файл нашей ТТН.
- * Пусто: для Новой почты - ссылка из настроек сервера (SALESDRIVE_TTN_PDF_URL), для остальных PDF не скачивается.
+ * PDF ТТН по способам доставки. PDF скачивается, когда поставщику нужен файл нашей ТТН.
+ * Общая ссылка (SALESDRIVE_TTN_PDF_URL) с {delivery_code}: у каждого способа - код страницы службы в SalesDrive
+ * (nova-poshta, ukrposhta…). Для Новой почты без кода - nova-poshta. Своя полная ссылка способа - важнее кода.
  */
-export function TtnPdfUrlsCard({ readOnly }: { readOnly: boolean }) {
+export function TtnPdfUrlsCard({
+  template,
+  npCode,
+  readOnly
+}: {
+  template: string;
+  npCode: string;
+  readOnly: boolean;
+}) {
   const delivery = useQuery({ queryKey: qk.dictionaries.delivery, queryFn: dictionariesApi.deliveryMethods });
+  const withCode = template.includes('{delivery_code}');
   return (
     <Card>
       <Group gap="xs" mb={4}>
         <IconFileTypePdf size={20} />
         <Title order={3}>PDF ТТН по способам доставки</Title>
       </Group>
-      <Text size="sm" c="dimmed" mb="md">
-        Откуда скачивать PDF нашей ТТН, если поставщику нужен файл. <code>{'{base}'}</code> - адрес SalesDrive,{' '}
-        <code>{'{ttn}'}</code> - номер ТТН. Пусто: для Новой почты - ссылка из настроек сервера, для остальных служб PDF
-        не скачивается (файл загружают вручную).
+      <Text size="sm" c="dimmed" mb="xs">
+        Откуда скачивать PDF нашей ТТН, если поставщику нужен файл. Общая ссылка: <Code>{template}</Code>
       </Text>
+      <Text size="sm" c="dimmed" mb="md">
+        <Code>{'{delivery_code}'}</Code> - код страницы службы доставки в SalesDrive (часть адреса, например{' '}
+        <Code>ukrposhta</Code>). Для Новой почты без кода - <Code>{npCode}</Code>; у остальных без кода PDF не
+        скачивается (файл загружают вручную). «Своя ссылка» - полная ссылка для способа (<Code>{'{base}'}</Code>,{' '}
+        <Code>{'{ttn}'}</Code>), важнее кода.
+      </Text>
+      {!withCode && (
+        <Alert variant="light" color="yellow" icon={<IconInfoCircle size={18} />} mb="md">
+          В общей ссылке (SALESDRIVE_TTN_PDF_URL) нет <Code>{'{delivery_code}'}</Code>, поэтому коды страниц не
+          применяются: общая ссылка работает только для Новой почты. Чтобы коды работали, задайте{' '}
+          <Code>{'{base}/{delivery_code}/print-marking/{ttn}/1/?formId=1'}</Code> или оставьте переменную пустой.
+        </Alert>
+      )}
       {delivery.isPending && <Skeleton h={160} radius="md" />}
       {delivery.isError && <QueryError error={delivery.error} onRetry={() => void delivery.refetch()} />}
       {delivery.data && delivery.data.length === 0 && (
@@ -41,17 +77,24 @@ export function TtnPdfUrlsCard({ readOnly }: { readOnly: boolean }) {
         </Alert>
       )}
       {delivery.data && delivery.data.length > 0 && (
-        <Table.ScrollContainer minWidth={640}>
-          <Table verticalSpacing="xs">
+        <Table.ScrollContainer minWidth={760}>
+          <Table verticalSpacing="xs" styles={{ td: { verticalAlign: 'top' } }}>
             <Table.Thead>
               <Table.Tr>
                 <Table.Th w={220}>Способ доставки</Table.Th>
-                <Table.Th>Ссылка на PDF</Table.Th>
+                <Table.Th w={200}>Код страницы</Table.Th>
+                <Table.Th>Своя ссылка (необязательно)</Table.Th>
               </Table.Tr>
             </Table.Thead>
             <Table.Tbody>
               {delivery.data.map(m => (
-                <UrlRow key={`${m.id}:${m.ttnPdfUrl ?? ''}`} method={m} readOnly={readOnly} />
+                <PdfRow
+                  key={`${m.id}:${m.ttnPdfCode ?? ''}:${m.ttnPdfUrl ?? ''}`}
+                  method={m}
+                  template={template}
+                  withCode={withCode}
+                  readOnly={readOnly}
+                />
               ))}
             </Table.Tbody>
           </Table>
@@ -61,15 +104,36 @@ export function TtnPdfUrlsCard({ readOnly }: { readOnly: boolean }) {
   );
 }
 
-function UrlRow({ method, readOnly }: { method: DictionaryItem; readOnly: boolean }) {
+function PdfRow({
+  method,
+  template,
+  withCode,
+  readOnly
+}: {
+  method: DictionaryItem;
+  template: string;
+  withCode: boolean;
+  readOnly: boolean;
+}) {
   const queryClient = useQueryClient();
-  const [value, setValue] = useState(method.ttnPdfUrl ?? '');
+  const [code, setCode] = useState(method.ttnPdfCode ?? '');
+  const [url, setUrl] = useState(method.ttnPdfUrl ?? '');
   const save = useMutation({
-    mutationFn: () => dictionariesApi.setDeliveryPdfUrl(method.id, value.trim() || null),
+    mutationFn: () =>
+      dictionariesApi.setDeliveryPdf(method.id, { ttnPdfCode: code.trim() || null, ttnPdfUrl: url.trim() || null }),
     onSuccess: () => void queryClient.invalidateQueries({ queryKey: qk.dictionaries.delivery }),
-    meta: { successMessage: `Ссылка для «${method.name}» сохранена`, silentError: true }
+    meta: { successMessage: `PDF ТТН для «${method.name}» сохранено`, silentError: true }
   });
-  const dirty = value.trim() !== (method.ttnPdfUrl ?? '');
+  const dirty = code.trim() !== (method.ttnPdfCode ?? '') || url.trim() !== (method.ttnPdfUrl ?? '');
+  const errors = save.isError ? fieldErrors(save.error) : {};
+  // Итоговая ссылка для этого способа (как её соберёт сервис)
+  const effective = url.trim()
+    ? url.trim()
+    : withCode && code.trim()
+      ? template.replace('{delivery_code}', code.trim())
+      : null;
+  const reset = () => save.reset();
+
   return (
     <Table.Tr>
       <Table.Td>
@@ -83,35 +147,56 @@ function UrlRow({ method, readOnly }: { method: DictionaryItem; readOnly: boolea
         </Stack>
       </Table.Td>
       <Table.Td>
-        <Group gap="xs" wrap="nowrap" align="flex-start">
-          <TextInput
-            style={{ flex: 1 }}
-            size="sm"
-            placeholder="По умолчанию; формат: {base}/…/{ttn}"
-            value={value}
-            onChange={e => {
-              setValue(e.currentTarget.value);
-              save.reset();
-            }}
-            error={save.isError ? (urlError(save.error) ?? 'Не сохранено') : undefined}
-            disabled={readOnly}
-            aria-label={`Ссылка на PDF ТТН для «${method.name}»`}
-          />
-          {!readOnly && (
-            <Tooltip label="Сохранить">
-              <ActionIcon
-                size={36}
-                variant="light"
-                disabled={!dirty}
-                loading={save.isPending}
-                onClick={() => save.mutate()}
-                aria-label={`Сохранить ссылку для «${method.name}»`}
-              >
-                <IconCheck size={18} />
-              </ActionIcon>
-            </Tooltip>
+        <TextInput
+          size="sm"
+          placeholder="Код страницы"
+          value={code}
+          onChange={e => {
+            setCode(e.currentTarget.value);
+            reset();
+          }}
+          error={errors.code}
+          disabled={readOnly}
+          aria-label={`Код страницы для «${method.name}»`}
+        />
+      </Table.Td>
+      <Table.Td>
+        <Stack gap={4}>
+          <Group gap="xs" wrap="nowrap" align="flex-start">
+            <TextInput
+              style={{ flex: 1 }}
+              size="sm"
+              placeholder="Пусто - общая ссылка с кодом страницы"
+              value={url}
+              onChange={e => {
+                setUrl(e.currentTarget.value);
+                reset();
+              }}
+              error={errors.url ?? errors.other}
+              disabled={readOnly}
+              aria-label={`Своя ссылка на PDF ТТН для «${method.name}»`}
+            />
+            {!readOnly && (
+              <Tooltip label="Сохранить">
+                <ActionIcon
+                  size={36}
+                  variant="light"
+                  disabled={!dirty}
+                  loading={save.isPending}
+                  onClick={() => save.mutate()}
+                  aria-label={`Сохранить PDF ТТН для «${method.name}»`}
+                >
+                  <IconCheck size={18} />
+                </ActionIcon>
+              </Tooltip>
+            )}
+          </Group>
+          {effective && (
+            <Text size="xs" c="dimmed" ff="monospace" style={{ wordBreak: 'break-all' }}>
+              {effective}
+            </Text>
           )}
-        </Group>
+        </Stack>
       </Table.Td>
     </Table.Tr>
   );

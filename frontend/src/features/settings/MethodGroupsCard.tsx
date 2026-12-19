@@ -6,6 +6,7 @@ import {
   Card,
   Code,
   Group,
+  Input,
   MultiSelect,
   SimpleGrid,
   Stack,
@@ -15,7 +16,7 @@ import {
   Title,
   Tooltip
 } from '@mantine/core';
-import { IconInfoCircle, IconPlus, IconTrash } from '@tabler/icons-react';
+import { IconChevronDown, IconChevronUp, IconInfoCircle, IconPlus, IconTrash } from '@tabler/icons-react';
 import { useQuery } from '@tanstack/react-query';
 import { useState } from 'react';
 
@@ -26,6 +27,94 @@ import type { DictionaryItem, MethodGroup, MethodGroups } from '@/api/types';
 import { useSaveSettings } from './hooks';
 
 type Kind = keyof MethodGroups;
+
+/** Больше стольких способов в группе - список свёрнут в одну строку, раскрывается по нажатию */
+const COLLAPSE_AFTER = 3;
+/** Высота развёрнутого поля выбора (≈ 3 строки способов), дальше - прокрутка */
+const PICKER_MAX_HEIGHT = 104;
+/** Справочник способов длиннее - таблица «Способ в CRM / В шаблоне / Группы» свёрнута, раскрывается кнопкой */
+const TABLE_COLLAPSE_AFTER = 5;
+
+/** 1 способ, 2 способа, 5 способов */
+function methodsWord(n: number) {
+  const d10 = n % 10;
+  const d100 = n % 100;
+  if (d10 === 1 && d100 !== 11) return 'способ';
+  if (d10 >= 2 && d10 <= 4 && (d100 < 12 || d100 > 14)) return 'способа';
+  return 'способов';
+}
+
+/**
+ * Способы из CRM в группе. Много способов - свёрнуто в одну строку высотой с соседние поля
+ * («12 способов: A, B, C и ещё 9»), по нажатию раскрывается полный список с выбором и кнопкой «Свернуть».
+ */
+function MethodsPicker({
+  options,
+  value,
+  readOnly,
+  onChange
+}: {
+  options: { value: string; label: string }[];
+  value: number[];
+  readOnly: boolean;
+  onChange: (crmIds: number[]) => void;
+}) {
+  // Короткий список (новая группа) - сразу поле выбора, и оно не сворачивается само, пока в него добавляют способы
+  const [expanded, setExpanded] = useState(value.length <= COLLAPSE_AFTER);
+  const collapsible = value.length > COLLAPSE_AFTER;
+
+  if (collapsible && !expanded) {
+    const labelOf = (id: number) => options.find(o => o.value === String(id))?.label ?? `ID ${id}`;
+    const head = value.slice(0, COLLAPSE_AFTER).map(labelOf).join(', ');
+    const summary = `${value.length} ${methodsWord(value.length)}: ${head} и ещё ${value.length - COLLAPSE_AFTER}`;
+    return (
+      <Input.Wrapper label="Способы из CRM" style={{ flex: 1, minWidth: 0 }}>
+        <Input
+          component="button"
+          type="button"
+          pointer
+          title={value.map(labelOf).join('\n')}
+          onClick={() => setExpanded(true)}
+          rightSection={<IconChevronDown size={16} />}
+          rightSectionPointerEvents="none"
+          aria-label={`${summary}. Показать все`}
+        >
+          <Text size="sm" truncate="end">
+            {summary}
+          </Text>
+        </Input>
+      </Input.Wrapper>
+    );
+  }
+
+  return (
+    <Stack gap={4} style={{ flex: 1, minWidth: 0 }}>
+      <MultiSelect
+        label="Способы из CRM"
+        placeholder={value.length ? undefined : 'Выберите'}
+        data={options}
+        value={value.map(String)}
+        onChange={v => onChange(v.map(Number))}
+        searchable
+        disabled={readOnly}
+        // Много способов - поле не выше ~3 строк, остальное прокручивается внутри
+        styles={{ input: { maxHeight: PICKER_MAX_HEIGHT, overflowY: 'auto' } }}
+      />
+      {collapsible && (
+        <Button
+          size="compact-xs"
+          variant="subtle"
+          color="gray"
+          leftSection={<IconChevronUp size={14} />}
+          onClick={() => setExpanded(false)}
+          style={{ alignSelf: 'flex-start' }}
+        >
+          Свернуть
+        </Button>
+      )}
+    </Stack>
+  );
+}
 // Ряд группы выровнен по верхнему краю (MultiSelect растёт вниз). Высота подписи поля: кнопка удаления встаёт вровень с полями ввода
 const LABEL_OFFSET = 'calc(var(--input-label-size, 14px) * 1.55 + 4px)';
 const KEY_RE = /^[a-z0-9_-]{1,40}$/;
@@ -134,6 +223,10 @@ function GroupsEditor({
     .filter(m => m.crmId)
     .map(m => ({ value: String(m.crmId), label: `${m.name} (ID ${m.crmId})` }));
   const groupsOf = (crmId: number) => groups.filter(g => g.crmIds.includes(crmId)).map(g => g.key || g.name);
+  const rows = methods.filter(m => m.crmId);
+  const [tableOpen, setTableOpen] = useState(false);
+  const tableCollapsible = rows.length > TABLE_COLLAPSE_AFTER;
+  const shownRows = tableCollapsible && !tableOpen ? [] : rows;
   return (
     <Stack gap="sm">
       <Group justify="space-between">
@@ -168,15 +261,11 @@ function GroupsEditor({
             error={g.key !== '' && !KEY_RE.test(g.key)}
             onChange={e => onChange(i, { key: e.currentTarget.value.trim().toLowerCase() })}
           />
-          <MultiSelect
-            label="Способы из CRM"
-            placeholder={g.crmIds.length ? undefined : 'Выберите'}
-            data={options}
-            value={g.crmIds.map(String)}
-            onChange={v => onChange(i, { crmIds: v.map(Number) })}
-            searchable
-            disabled={readOnly}
-            style={{ flex: 1, minWidth: 0 }}
+          <MethodsPicker
+            options={options}
+            value={g.crmIds}
+            readOnly={readOnly}
+            onChange={crmIds => onChange(i, { crmIds })}
           />
           {!readOnly && (
             <Tooltip label="Удалить группу">
@@ -194,8 +283,21 @@ function GroupsEditor({
           )}
         </Group>
       ))}
-      {options.length > 0 && (
-        <Table fz="xs" mt="xs" withTableBorder>
+      {tableCollapsible && (
+        <Button
+          size="compact-sm"
+          variant="subtle"
+          color="gray"
+          mt="xs"
+          leftSection={tableOpen ? <IconChevronUp size={14} /> : <IconChevronDown size={14} />}
+          onClick={() => setTableOpen(o => !o)}
+          style={{ alignSelf: 'flex-start' }}
+        >
+          {tableOpen ? 'Скрыть способы из CRM' : `Способы из CRM и их коды для шаблона (${rows.length})`}
+        </Button>
+      )}
+      {shownRows.length > 0 && (
+        <Table fz="xs" mt={tableCollapsible ? 0 : 'xs'} withTableBorder>
           <Table.Thead>
             <Table.Tr>
               <Table.Th>Способ в CRM</Table.Th>
@@ -204,21 +306,19 @@ function GroupsEditor({
             </Table.Tr>
           </Table.Thead>
           <Table.Tbody>
-            {methods
-              .filter(m => m.crmId)
-              .map(m => (
-                <Table.Tr key={m.id}>
-                  <Table.Td>{m.name}</Table.Td>
-                  <Table.Td ff="monospace">method:{m.crmId}</Table.Td>
-                  <Table.Td>
-                    {groupsOf(m.crmId!).map(k => (
-                      <Badge key={k} size="xs" variant="light" mr={4}>
-                        group:{k}
-                      </Badge>
-                    ))}
-                  </Table.Td>
-                </Table.Tr>
-              ))}
+            {shownRows.map(m => (
+              <Table.Tr key={m.id}>
+                <Table.Td>{m.name}</Table.Td>
+                <Table.Td ff="monospace">method:{m.crmId}</Table.Td>
+                <Table.Td>
+                  {groupsOf(m.crmId!).map(k => (
+                    <Badge key={k} size="xs" variant="light" mr={4}>
+                      group:{k}
+                    </Badge>
+                  ))}
+                </Table.Td>
+              </Table.Tr>
+            ))}
           </Table.Tbody>
         </Table>
       )}

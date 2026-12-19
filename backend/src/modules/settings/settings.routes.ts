@@ -1,3 +1,4 @@
+import { env } from '@/config/env';
 import { CRM_TASK_STATUSES } from '@/modules/crm/crm-task-status';
 import { authenticate } from '@/shared/middlewares/authenticate';
 import { validate } from '@/shared/middlewares/validate';
@@ -7,6 +8,7 @@ import { z } from 'zod';
 import { buildChecklist } from './checklist.service';
 import * as settings from './settings.service';
 import * as buyerCheck from '@/modules/blackbox/buyer-check.service';
+import { NP_PDF_CODE } from '@/modules/orders/ttn-pdf.service';
 import { isConfigured as blackboxConfigured } from '@/modules/blackbox/blackbox.client';
 
 const patchSchema = z.object({
@@ -28,7 +30,10 @@ async function settingsWithMeta() {
       crmStatusRoles: Object.entries(settings.CRM_STATUS_ROLES).map(([key, label]) => ({ key, label })),
       crmTaskStatuses: Object.entries(CRM_TASK_STATUSES).map(([code, s]) => ({ code, ...s })),
       // Задан ли ключ BlackBox в env (без него настройки BlackBox ни на что не влияют)
-      blackboxConfigured: blackboxConfigured()
+      blackboxConfigured: blackboxConfigured(),
+      // Общая ссылка на PDF ТТН (SALESDRIVE_TTN_PDF_URL) - для подсказки и примера в «PDF ТТН по способам доставки»
+      ttnPdfUrlTemplate: env.SALESDRIVE_TTN_PDF_URL,
+      ttnPdfDefaultNpCode: NP_PDF_CODE
     }
   };
 }

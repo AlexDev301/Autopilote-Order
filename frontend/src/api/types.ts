@@ -825,7 +825,13 @@ export interface Settings {
   methodGroups: MethodGroups;
   screenshotRotation: ScreenshotRotation;
   crmStatuses: { items: CrmStatusItem[] };
-  crmTaskStatusValues: { values: Record<string, number | string | null> };
+  crmTaskStatusValues: {
+    values: Record<string, number | string | null>;
+    /** Передавать колонку «Статус автозаказа» в CRM */
+    enabled: boolean;
+    /** Коды статусов, которые в CRM не передаются */
+    skip: string[];
+  };
   meta: {
     crmStatusRoles: { key: CrmStatusRole; label: string }[];
     crmTaskStatuses: { code: string; label: string; description: string }[];
@@ -874,7 +880,7 @@ export interface SettingsPatch {
   methodGroups?: Partial<MethodGroups>;
   screenshotRotation?: Partial<ScreenshotRotation>;
   crmStatuses?: { items: CrmStatusItem[] };
-  crmTaskStatusValues?: { values: Record<string, number | string | null> };
+  crmTaskStatusValues?: { values?: Record<string, number | string | null>; enabled?: boolean; skip?: string[] };
 }
 
 export type ChecklistStatus = 'ok' | 'warn' | 'error' | 'off';

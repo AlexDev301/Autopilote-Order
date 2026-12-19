@@ -133,6 +133,10 @@ export function crmValue(code: CrmTaskStatus, map: Record<string, string | numbe
  */
 export async function pushTaskStatuses(limit = 200) {
   if (!isTaskStatusFieldEnabled()) return 0;
+  // Выключено в панели (Настройки → Колонка «Статус автозаказа») - ничего не пишем; включат - отправятся актуальные статусы
+  const cfg = await settings.get('crmTaskStatusValues');
+  if (!cfg.enabled) return 0;
+  const skip = new Set(cfg.skip);
   const map = await valueMap();
   const candidates = await prisma.order.findMany({
     where: {
@@ -163,6 +167,13 @@ export async function pushTaskStatuses(limit = 200) {
     if (pushed >= limit) break;
     const code = computeCrmTaskStatus(o);
     if (code === o.crmTaskStatus) continue;
+
+    // Статус не передаётся (выбран в панели): запоминаем, что он обработан, - без запроса к CRM.
+    // В CRM остаётся последний переданный статус
+    if (skip.has(code)) {
+      await prisma.order.updateMany({ where: { id: o.id, crmTaskStatus: o.crmTaskStatus }, data: { crmTaskStatus: code } });
+      continue;
+    }
 
     const data: Record<string, unknown> = { [env.SALESDRIVE_FIELD_TASK_STATUS!]: crmValue(code, map) };
     if (env.SALESDRIVE_FIELD_TASK_ERROR) {

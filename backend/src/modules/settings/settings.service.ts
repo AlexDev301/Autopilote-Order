@@ -58,7 +58,11 @@ export const crmStatusesSchema = z.object({
  * (null / нет - писать текст статуса).
  */
 export const crmTaskStatusValuesSchema = z.object({
-  values: z.record(z.string(), z.union([z.int().positive(), z.string().min(1)]).nullable()).default({})
+  values: z.record(z.string(), z.union([z.int().positive(), z.string().min(1)]).nullable()).default({}),
+  // Передавать ли колонку «Статус автозаказа» в CRM вообще (каждая смена статуса - запрос к SalesDrive, тратит лимиты)
+  enabled: z.boolean().default(true),
+  // Статусы, которые в CRM не передаются (коды CRM_TASK_STATUSES): смена на такой статус запроса не делает
+  skip: z.array(z.string().max(40)).max(100).default([])
 });
 
 /**

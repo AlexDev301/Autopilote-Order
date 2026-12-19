@@ -3,6 +3,7 @@ import {
   Alert,
   Button,
   Card,
+  Checkbox,
   Code,
   Group,
   MultiSelect,
@@ -413,21 +414,30 @@ function BlackboxCard({
 
 // ── Значения колонки «Статус автозаказа» ───────────────────────────────────
 function TaskStatusValuesCard({ settings, readOnly }: { settings: Settings; readOnly: boolean }) {
-  const save = useSaveSettings('Значения колонки сохранены');
-  const initial = Object.fromEntries(
-    settings.meta.crmTaskStatuses.map(s => [s.code, String(settings.crmTaskStatusValues.values[s.code] ?? '')])
-  );
-  const form = useForm<Record<string, string>>({ initialValues: initial });
+  const save = useSaveSettings('Колонка «Статус автозаказа» сохранена');
+  const cfg = settings.crmTaskStatusValues;
+  const form = useForm<{ enabled: boolean; values: Record<string, string>; push: Record<string, boolean> }>({
+    initialValues: {
+      enabled: cfg.enabled ?? true,
+      values: Object.fromEntries(settings.meta.crmTaskStatuses.map(s => [s.code, String(cfg.values[s.code] ?? '')])),
+      push: Object.fromEntries(settings.meta.crmTaskStatuses.map(s => [s.code, !(cfg.skip ?? []).includes(s.code)]))
+    }
+  });
+  const off = !form.values.enabled;
+  const skipped = settings.meta.crmTaskStatuses.filter(s => !form.values.push[s.code]).length;
 
-  const submit = form.onSubmit(values => {
-    // Числа - ID опции списка в CRM, иначе текст; пусто - значение не записывается
-    const mapped = Object.fromEntries(
-      Object.entries(values).map(([code, v]) => {
-        const t = v.trim();
+  const submit = form.onSubmit(v => {
+    // Числа - ID опции списка в CRM, иначе текст; пусто - подпись по умолчанию
+    const values = Object.fromEntries(
+      Object.entries(v.values).map(([code, raw]) => {
+        const t = raw.trim();
         return [code, t === '' ? null : /^\d+$/.test(t) ? Number(t) : t];
       })
     );
-    save.mutate({ crmTaskStatusValues: { values: mapped } });
+    const skip = Object.entries(v.push)
+      .filter(([, on]) => !on)
+      .map(([code]) => code);
+    save.mutate({ crmTaskStatusValues: { values, enabled: v.enabled, skip } });
   });
 
   return (
@@ -435,13 +445,28 @@ function TaskStatusValuesCard({ settings, readOnly }: { settings: Settings; read
       <Title order={3}>Колонка «Статус автозаказа» в CRM</Title>
       <Text size="sm" c="dimmed" mb="md">
         Какое значение записывать в CRM для каждого статуса задания. Если поле в CRM - список, укажите ID опции; если
-        текст - сам текст. Пусто - подпись по умолчанию.
+        текст - сам текст. Пусто - подпись по умолчанию. Каждая смена статуса - запрос к SalesDrive (тратит лимиты):
+        лишние статусы можно не передавать.
       </Text>
       <form onSubmit={submit}>
-        <Table.ScrollContainer minWidth={560}>
-          <Table verticalSpacing="xs">
+        <Switch
+          mb="md"
+          label="Передавать статус автозаказа в CRM"
+          description={
+            off
+              ? 'Выключено: статусы в CRM не пишутся. Включите - отправятся актуальные статусы заданий'
+              : skipped
+                ? `Не передаётся статусов: ${skipped}`
+                : 'Передаются все статусы'
+          }
+          disabled={readOnly}
+          {...form.getInputProps('enabled', { type: 'checkbox' })}
+        />
+        <Table.ScrollContainer minWidth={600}>
+          <Table verticalSpacing="xs" style={{ opacity: off ? 0.5 : 1 }}>
             <Table.Thead>
               <Table.Tr>
+                <Table.Th w={110}>Передавать</Table.Th>
                 <Table.Th>Статус</Table.Th>
                 <Table.Th w={220}>Значение в CRM</Table.Th>
               </Table.Tr>
@@ -450,7 +475,14 @@ function TaskStatusValuesCard({ settings, readOnly }: { settings: Settings; read
               {settings.meta.crmTaskStatuses.map(s => (
                 <Table.Tr key={s.code}>
                   <Table.Td>
-                    <Text size="sm" fw={500}>
+                    <Checkbox
+                      aria-label={`Передавать «${s.label}»`}
+                      disabled={readOnly || off}
+                      {...form.getInputProps(`push.${s.code}`, { type: 'checkbox' })}
+                    />
+                  </Table.Td>
+                  <Table.Td>
+                    <Text size="sm" fw={500} c={form.values.push[s.code] ? undefined : 'dimmed'}>
                       {s.label}
                     </Text>
                     <Text size="xs" c="dimmed">
@@ -458,7 +490,13 @@ function TaskStatusValuesCard({ settings, readOnly }: { settings: Settings; read
                     </Text>
                   </Table.Td>
                   <Table.Td>
-                    <TextInput size="sm" placeholder={s.label} readOnly={readOnly} {...form.getInputProps(s.code)} />
+                    <TextInput
+                      size="sm"
+                      placeholder={s.label}
+                      readOnly={readOnly}
+                      disabled={off || !form.values.push[s.code]}
+                      {...form.getInputProps(`values.${s.code}`)}
+                    />
                   </Table.Td>
                 </Table.Tr>
               ))}

@@ -17,7 +17,14 @@ const patchSchema = z.object({
   methodGroups: settings.methodGroupsSchema.partial().optional(),
   screenshotRotation: settings.screenshotRotationSchema.partial().optional(),
   crmStatuses: settings.crmStatusesSchema.partial().optional(),
-  crmTaskStatusValues: settings.crmTaskStatusValuesSchema.partial().optional()
+  // Без значений по умолчанию: PATCH только с values не должен включать передачу обратно / сбрасывать skip
+  crmTaskStatusValues: z
+    .object({
+      values: settings.crmTaskStatusValuesSchema.shape.values.unwrap().optional(),
+      enabled: z.boolean().optional(),
+      skip: z.array(z.string().max(40)).max(100).optional()
+    })
+    .optional()
 });
 
 export const settingsRouter = Router();
@@ -58,6 +65,8 @@ settingsRouter.patch('/', authenticate({ allow: ['user'], roles: ['ADMIN'] }), v
     const bad = Object.keys(body.crmTaskStatusValues.values).filter(k => !(k in CRM_TASK_STATUSES));
     if (bad.length) throw HttpError.badRequest(`Неизвестные коды статусов: ${bad.join(', ')}`);
   }
+  const badSkip = (body.crmTaskStatusValues?.skip ?? []).filter(k => !(k in CRM_TASK_STATUSES));
+  if (badSkip.length) throw HttpError.badRequest(`Неизвестные коды статусов: ${badSkip.join(', ')}`);
   if (body.crmStatuses) await settings.update('crmStatuses', body.crmStatuses, userId);
   if (body.refusalMonitoring) await settings.update('refusalMonitoring', body.refusalMonitoring, userId);
   if (body.crmTaskStatusValues) await settings.update('crmTaskStatusValues', body.crmTaskStatusValues, userId);

@@ -1154,7 +1154,7 @@ POST /orders/:id/marketplace            только если TTN_RECEIVED («А
       { "name": "Помилка автозамовлення", "id": 11, "roles": ["ON_FAILED"] }
     ]
   },
-  "crmTaskStatusValues": { "values": { "PLACED": 12, "OUT_OF_STOCK": 15 } },
+  "crmTaskStatusValues": { "values": { "PLACED": 12, "OUT_OF_STOCK": 15 }, "enabled": true, "skip": ["QUEUED", "PROCESSING"] },
   "blackbox": {
     "enabled": true,
     "recheck": "PERIOD",

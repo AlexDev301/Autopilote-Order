@@ -1,4 +1,5 @@
 import { decryptJson, decryptOpt, encrypt, encryptJson } from '@/lib/crypto';
+import { invalidateCredentialsCache } from './credentials-gate';
 import { prisma } from '@/lib/prisma';
 import type { SupplierTtnMode } from '@/generated/prisma/enums';
 import { describeSupplierPolicy, policyFromSupplier } from '@/modules/orders/ttn-policy';
@@ -173,6 +174,8 @@ export async function setApiToken(id: number, token: string | null) {
 /** Логин/пароль кабинета поставщика - шифруются AES-256-GCM. Смена пароля сбрасывает cookies. */
 export async function setCredentials(id: number, dto: { login: string; password: string }) {
   await findOrThrow(id);
+  // Задания, ждавшие доступов, выдаются сразу, без ожидания кэша
+  invalidateCredentialsCache();
   return present(
     await prisma.supplier.update({
       where: { id },
@@ -188,6 +191,7 @@ export async function setCredentials(id: number, dto: { login: string; password:
 
 export async function clearCredentials(id: number) {
   await findOrThrow(id);
+  invalidateCredentialsCache();
   return present(
     await prisma.supplier.update({
       where: { id },

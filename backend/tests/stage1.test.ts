@@ -135,11 +135,40 @@ describe.skipIf(!HAS_TEST_DB)('Этап 1: двойные заказы у пос
     expect((await prisma.order.findUniqueOrThrow({ where: { id: a!.id } })).taskStatus).toBe('PROCESSING');
   });
 
+  it('временная ошибка (retryable): в очередь с паузой - сразу не выдаётся; вернули вручную - выдаётся сразу', async () => {
+    const s = await supplier();
+    const o = await readyOrder(s.id);
+    const first = await orders.claimNext({}, bas);
+    const r = await orders.reportPlacement(first!.id, { success: false, error: 'таймаут сайта', retryable: true, claimToken: first!.claimToken }, bas);
+    expect(r.taskStatus).toBe('NEW');
+    expect(r.retryAt!.getTime()).toBeGreaterThan(Date.now() + 200_000); // 300 с x попытка 1
+    expect(r.blockedReason).toMatch(/^Повтор после временной ошибки исполнителя - не раньше/);
+    expect(await orders.claimNext({}, bas)).toBeNull();
+    const back = await orders.retry(o.id, false, { role: 'OPERATOR' });
+    expect(back.retryAt).toBeNull();
+    expect((await orders.claimNext({}, bas))?.id).toBe(o.id);
+  });
+
+  it('прервано исполнителем вручную (ABORTED) - FAILED без автоповтора даже с retryable, паузу поставщика не считает', async () => {
+    const s = await supplier();
+    // Авто-пауза после первой же ошибки: ручная остановка ошибкой поставщика не считается
+    await prisma.supplier.update({ where: { id: s.id }, data: { failStreakLimit: 1 } });
+    const o = await readyOrder(s.id);
+    const c = await orders.claimNext({}, bas);
+    const r = await orders.reportPlacement(c!.id, { success: false, reason: 'ABORTED', error: 'остановлено оператором', retryable: true, claimToken: c!.claimToken }, bas);
+    expect(r).toMatchObject({ taskStatus: 'FAILED', failReason: 'ABORTED', retryAt: null, errorMessage: 'Прервано исполнителем: остановлено оператором' });
+    expect(await orders.claimNext({}, bas)).toBeNull();
+    expect(await prisma.supplier.findUniqueOrThrow({ where: { id: s.id } })).toMatchObject({ pausedAt: null, failStreak: 0 });
+    expect(await prisma.ticket.findFirst({ where: { orderId: o.id } })).toMatchObject({ severity: 'MEDIUM' });
+  });
+
   it('старый токен после повторной выдачи задания → 409', async () => {
     const s = await supplier();
     await readyOrder(s.id);
     const first = await orders.claimNext({}, bas);
     await orders.reportPlacement(first!.id, { success: false, error: 'таймаут сайта', retryable: true, claimToken: first!.claimToken }, bas);
+    // Повтор - после паузы (retry_at); в тесте пауза уже прошла
+    await prisma.order.update({ where: { id: first!.id }, data: { retryAt: new Date(Date.now() - 1000) } });
     const second = await orders.claimNext({}, bas);
     expect(second!.id).toBe(first!.id);
     await expectStatus(

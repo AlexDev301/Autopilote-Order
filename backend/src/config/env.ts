@@ -171,6 +171,9 @@ const envSchema = z.object({
   TASK_LOCK_TIMEOUT_MIN: z.coerce.number().int().positive().default(15),
   // Максимум автоматических попыток размещения
   TASK_MAX_ATTEMPTS: z.coerce.number().int().positive().default(3),
+  // Пауза перед автоповтором после временной ошибки исполнителя (retryable), секунд; растёт с номером попытки
+  // (попытка 1 - x1, 2 - x2 ...), не больше часа. 0 - без паузы (как раньше: задание сразу снова в выдаче)
+  TASK_RETRY_DELAY_SEC: z.coerce.number().int().min(0).default(300),
   // Требовать claimToken от BAS во всех отчётах по заданию (включить после обновления BAS)
   CLAIM_TOKEN_REQUIRED: bool.default(false),
   // BAS не ответил за TASK_LOCK_TIMEOUT_MIN: true - вернуть в очередь (если заказ точно не размещён),

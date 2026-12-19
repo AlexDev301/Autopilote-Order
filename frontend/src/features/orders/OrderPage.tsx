@@ -103,9 +103,15 @@ export default function OrderPage() {
 }
 
 function OrderView({ order }: { order: Order }) {
-  const { fetchTtnFile, recheckStock, skipStockCheck, recheckBuyer, skipBuyerCheck, resyncFromCrm } = useOrderMutations(
-    order.id
-  );
+  const {
+    fetchTtnFile,
+    recheckStock,
+    skipStockCheck,
+    recheckBuyer,
+    skipBuyerCheck,
+    resyncFromCrm,
+    retry: retryNow
+  } = useOrderMutations(order.id);
   // Включены ли проверка по базе товаров и BlackBox - от этого зависят пункты меню
   const lookup = useQuery({ queryKey: qk.productLookup.status, queryFn: productLookupApi.status, staleTime: 60_000 });
   const blackbox = useQuery({ queryKey: qk.blackbox.status, queryFn: blackboxApi.status, staleTime: 60_000 });
@@ -133,6 +139,15 @@ function OrderView({ order }: { order: Order }) {
           {order.taskStatus === 'FAILED' && order.failReason === 'TTN_TIMEOUT' && (
             <Button leftSection={<IconHourglass size={16} />} onClick={() => orderModals.ttnWait(order)}>
               Снова ждать ТТН
+            </Button>
+          )}
+          {order.taskStatus === 'NEW' && order.retryAt && new Date(order.retryAt) > new Date() && (
+            <Button
+              leftSection={<IconRotateClockwise size={16} />}
+              loading={retryNow.isPending}
+              onClick={() => retryNow.mutate({ force: false })}
+            >
+              Повторить сейчас
             </Button>
           )}
           {RETRYABLE.has(order.taskStatus) && (

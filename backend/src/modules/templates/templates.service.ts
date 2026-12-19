@@ -1,4 +1,5 @@
 import type { Prisma } from '@/generated/prisma/client';
+import { invalidateCredentialsCache } from '@/modules/suppliers/credentials-gate';
 import type { SupplierTtnMode, TemplateCondition, TemplateKind, TtnMode } from '@/generated/prisma/enums';
 import { prisma } from '@/lib/prisma';
 import { HttpError } from '@/shared/errors/http-error';
@@ -288,6 +289,8 @@ export function semanticErrors(dto: SaveTemplateDto): string[] {
  * Конструктор отправляет шаблон целиком.
  */
 export async function save(supplierId: number, dto: SaveTemplateDto, userId?: number) {
+  // Шаблон мог начать / перестать входить по логину - причина «нет доступов» пересчитается
+  invalidateCredentialsCache();
   const supplier = await supplierOrThrow(supplierId);
   const appliesTo = dto.appliesTo;
   const kind = dto.kind;
@@ -455,6 +458,8 @@ export async function cleanupVersions(supplierId: number, keepLast: number, appl
 
 /** Откат на старую версию (в пределах её варианта) */
 export async function activate(supplierId: number, templateId: number) {
+  // Шаблон мог начать / перестать входить по логину - причина «нет доступов» пересчитается
+  invalidateCredentialsCache();
   const t = await prisma.supplierTemplate.findFirst({ where: { id: templateId, supplierId } });
   if (!t) throw HttpError.notFound('Template version not found');
   await prisma.$transaction([

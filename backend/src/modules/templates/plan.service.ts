@@ -196,7 +196,12 @@ export async function buildPlan(orderId: number, auth?: AuthContext, opts: { kin
   const prepay = order.prepaymentAmount ? Number(order.prepaymentAmount) : 0;
 
   let credentials: { login: string | null; password: string | null } | null = null;
-  const needsCreds = t?.supplierForms.some(f => f.supplierFormSelector.some(s => s.valueSource?.startsWith('credentials.')));
+  // Как в credentials-gate: источник шага или {{credentials.…}} в значении / адресе страницы
+  const needsCreds = t?.supplierForms.some(
+    f =>
+      f.urlPattern?.includes('{{credentials.') ||
+      f.supplierFormSelector.some(s => s.valueSource?.startsWith('credentials.') || s.value?.includes('{{credentials.'))
+  );
   if (needsCreds) {
     if (canSeeCredentials(auth)) {
       const s = await prisma.supplier.findUniqueOrThrow({ where: { id: order.supplierId }, select: { authLogin: true, authPassword: true } });

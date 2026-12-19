@@ -79,6 +79,7 @@ export type FailReason =
   | 'MARKETPLACE_FAILED'
   | 'NO_RESPONSE'
   | 'CART_MISMATCH'
+  | 'ABORTED'
   | 'OTHER';
 
 export type RefusalStage = 'BEFORE_SUPPLIER' | 'DURING_PLACEMENT' | 'AFTER_SUPPLIER' | 'AFTER_TTN';
@@ -168,6 +169,8 @@ export interface Order {
   failReason: FailReason | null;
   /** Неизвестно, оформлен ли заказ у поставщика: возврат в очередь - после подтверждения «заказа нет» (confirmNoOrder) */
   placementUncertain: boolean;
+  /** Повтор после временной ошибки исполнителя - не раньше (до этого задание исполнителю не выдаётся) */
+  retryAt: ISODate | null;
   crmTaskStatus: string | null;
   refusedAt: ISODate | null;
   refusalStage: RefusalStage | null;

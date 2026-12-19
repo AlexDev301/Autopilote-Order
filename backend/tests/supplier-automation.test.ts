@@ -110,6 +110,39 @@ describe.skipIf(!HAS_TEST_DB)('Поставщик: комментарии по �
     expect(await plan.buildPlan(c2.id)).toMatchObject({ comment: 'A', commentSource: 'VARIANT' });
   });
 
+  it('шаблон входит по логину, а доступы не заданы - задание ждёт (причина, тикет); задали доступы - выдаётся, тикет закрыт', async () => {
+    const gate = await import('@/modules/suppliers/credentials-gate');
+    const suppliersSvc = await import('@/modules/suppliers/suppliers.service');
+    const s = await prisma.supplier.create({ data: { name: 'С логином', code: 'L1' } });
+    await templates.save(
+      s.id,
+      saveTemplateSchema.parse({
+        forms: [
+          { name: 'Вход', pageType: 'LOGIN', steps: [{ name: 'логин', action: 'FILL', selector: '#login', valueSource: 'credentials.login' }] },
+          { name: 'О', pageType: 'CHECKOUT', steps: [{ name: 'к', action: 'CLICK', selector: '.x' }] }
+        ]
+      })
+    );
+    // Поставщик без входа по логину - не блокируется
+    const free = await prisma.supplier.create({ data: { name: 'Без логина', code: 'L2' } });
+    await templates.save(free.id, saveTemplateSchema.parse({ forms: [{ name: 'О', pageType: 'CHECKOUT', steps: [{ name: 'к', action: 'CLICK', selector: '.x' }] }] }));
+
+    const o = await order(s.id);
+    expect(await orders.claimNext({ supplierId: s.id }, bas)).toBeNull();
+    expect((await orders.getById(o.id)).blockedReason).toBe(gate.NO_CREDENTIALS_REASON);
+    expect(await gate.alarmMissingCredentials()).toBe(1);
+    expect(await prisma.ticket.findFirst({ where: { dedupeKey: `supplier:${s.id}:no-credentials`, status: 'OPEN' } })).toMatchObject({ severity: 'HIGH' });
+
+    const f = await order(free.id);
+    expect((await orders.claimNext({ supplierId: free.id }, bas))?.id).toBe(f.id);
+
+    await suppliersSvc.setCredentials(s.id, { login: 'shop', password: 'secret123' });
+    expect((await orders.getById(o.id)).blockedReason).toBeNull();
+    expect((await orders.claimNext({ supplierId: s.id }, bas))?.id).toBe(o.id);
+    await gate.alarmMissingCredentials();
+    expect(await prisma.ticket.count({ where: { dedupeKey: `supplier:${s.id}:no-credentials`, status: 'OPEN' } })).toBe(0);
+  });
+
   it('после N ошибок подряд поставщик на паузе: задания не выдаются; «нет товара» не считается; возобновление', async () => {
     const s = await prisma.supplier.create({ data: { name: 'П', code: 'P1', failStreakLimit: 2 } });
     for (let i = 0; i < 4; i++) await order(s.id);

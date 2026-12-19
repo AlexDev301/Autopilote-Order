@@ -5,6 +5,7 @@ import { alarmMissingCrmTtn, alarmStaleMarketplace, failTtnTimeouts, releaseStal
 import { run as rotateScreenshots } from '@/modules/files/screenshot-rotation.service';
 import { processDue as fetchDueTtnPdfs } from '@/modules/orders/ttn-pdf.service';
 import { releaseStaleChecks } from '@/modules/orders/checks.service';
+import { alarmMissingCredentials } from '@/modules/suppliers/credentials-gate';
 
 // Раз в минуту: зависшие задания (в т.ч. на этапе маркетплейса), таймауты ТТН. Раз в час: чистка служебных таблиц.
 // Следующий тик планируется только после завершения текущего - тики не накладываются.
@@ -23,6 +24,8 @@ async function tick() {
     const ttn = await failTtnTimeouts();
     const pdfs = await fetchDueTtnPdfs();
     await alarmMissingCrmTtn();
+    // Задания ждут: шаблону поставщика нужен логин кабинета, а он не задан - тикет (и закрыть, когда задали)
+    await alarmMissingCredentials();
     // Сервисные заявки в CRM, у которых подошло время
     const service = await processServiceOrders();
     if (service) console.log(`[watchdog] сервисных заявок создано: ${service}`);

@@ -1,4 +1,5 @@
 import * as supplierHealth from '@/modules/suppliers/supplier-health';
+import { MISSING_CREDENTIALS, NO_CREDENTIALS_REASON, suppliersMissingCredentials } from '@/modules/suppliers/credentials-gate';
 import { getAdapter } from '@/modules/suppliers/api/registry';
 import { normalizeTtn, TTN_FORMAT_ERROR } from './ttn-format';
 import { env } from '@/config/env';
@@ -78,7 +79,11 @@ async function present(order: OrderWithRelations, includeRaw = false, includeBuy
       phone: decryptOpt(customer.phone)
     },
     // Почему задание (ещё) не выдаётся BAS - для панели
-    blockedReason: blockedReason(order, await buyerCheck.isActive()),
+    blockedReason: blockedReason(
+      order,
+      await buyerCheck.isActive(),
+      order.supplierId !== null && (await suppliersMissingCredentials()).has(order.supplierId)
+    ),
     screenshotCount: _count.files,
     // Ссылка на PDF ТТН: загруженный в S3 файл (подписанная ссылка) или внешний URL
     ttnFileDownloadUrl: (await files.urlForKey(order.ttnFileKey, `ТТН-${order.originalId}.pdf`)) ?? order.ttnFileUrl,
@@ -102,7 +107,8 @@ function blockedReason(o: {
   ttnFileRequired: boolean;
   refusedAt: Date | null;
   dataIssue: string | null;
-}, buyerCheckActive = false): string | null {
+  retryAt: Date | null;
+}, buyerCheckActive = false, missingCredentials = false): string | null {
   if (o.taskStatus === 'AWAITING_DECISION') {
     const why = [
       o.decisionReasons.includes('OWN_STOCK') && 'товар есть на нашем складе',
@@ -120,6 +126,10 @@ function blockedReason(o: {
   if (!o.ttnMode) return 'Не задан режим ТТН';
   if (o.ttnMode === 'OWN_TTN' && !o.deliveryNumber) return 'Отправка по нашей ТТН, а в заявке CRM нет ТТН';
   if (o.ttnMode === 'OWN_TTN' && o.ttnFileRequired && !o.ttnFileKey) return 'Ждём PDF ТТН из SalesDrive';
+  if (missingCredentials) return NO_CREDENTIALS_REASON;
+  if (o.retryAt && o.retryAt > new Date()) {
+    return `Повтор после временной ошибки исполнителя - не раньше ${o.retryAt.toLocaleTimeString('ru-RU', { timeZone: env.SALESDRIVE_TIMEZONE, hour: '2-digit', minute: '2-digit' })}`;
+  }
   if (stockCheck.isEnabled() && !o.stockCheckedAt) {
     return o.stockCheckError
       ? `Не удалось проверить товары по базе: ${o.stockCheckError}`
@@ -329,6 +339,10 @@ export async function claimNext(dto: ClaimDto, auth: AuthContext | undefined) {
           )
           -- Поставщик на паузе (авто-пауза после ошибок подряд или вручную) - его задания ждут в очереди
           AND NOT EXISTS (SELECT 1 FROM supplies s WHERE s.id = orders.supplier_id AND s.paused_at IS NOT NULL)
+          -- Повтор после временной ошибки исполнителя - не раньше retry_at
+          AND (retry_at IS NULL OR retry_at <= (now() AT TIME ZONE 'UTC'))
+          -- Шаблону поставщика нужен логин кабинета, а он не задан - задания ждут (тикет поднимает watchdog)
+          AND NOT EXISTS (SELECT 1 FROM supplies s WHERE s.id = orders.supplier_id AND ${MISSING_CREDENTIALS})
           ${supplierFilter}
           ${stockFilter}
           ${buyerFilter}
@@ -505,6 +519,13 @@ async function flagDuplicateSupplierOrderId(orderId: number, supplierId: number 
   });
 }
 
+/** Когда можно повторить после временной ошибки: TASK_RETRY_DELAY_SEC x номер попытки, не больше часа; 0 - сразу */
+function retryAtFor(attempts: number): Date | null {
+  if (!env.TASK_RETRY_DELAY_SEC) return null;
+  const sec = Math.min(env.TASK_RETRY_DELAY_SEC * Math.max(1, attempts), 3600);
+  return new Date(Date.now() + sec * 1000);
+}
+
 export async function reportPlacement(id: number, dto: PlacementResultDto, auth: AuthContext | undefined) {
   const order = await findOrThrow(id);
   const owner = ownerWhere(auth, dto.claimToken, id);
@@ -560,14 +581,22 @@ export async function reportPlacement(id: number, dto: PlacementResultDto, auth:
     return getById(id);
   }
 
-  // Кнопку оформления уже нажали, а результат неясен - заказ мог создаться: никакого автоповтора
-  const canRetry = dto.retryable && !dto.submitted && order.attempts < env.TASK_MAX_ATTEMPTS;
+  // Кнопку оформления уже нажали, а результат неясен - заказ мог создаться: никакого автоповтора.
+  // Прервано вручную (ABORTED) - тоже: оператор остановил не для того, чтобы задание тут же взяли снова
+  const aborted = dto.reason === 'ABORTED';
+  const canRetry = dto.retryable && !dto.submitted && !aborted && order.attempts < env.TASK_MAX_ATTEMPTS;
   const { count } = await prisma.order.updateMany({
     where: { id, taskStatus: 'PROCESSING', ...owner },
     data: {
       taskStatus: canRetry ? 'NEW' : 'FAILED',
+      // Повтор не сразу: иначе следующий claim моментально выдаёт задание снова (и при постоянной ошибке - по кругу)
+      retryAt: canRetry ? retryAtFor(order.attempts) : null,
       placementUncertain: dto.submitted,
-      errorMessage: dto.submitted ? `Неизвестно, оформлен ли заказ у поставщика: ${dto.error}` : dto.error,
+      errorMessage: dto.submitted
+        ? `Неизвестно, оформлен ли заказ у поставщика: ${dto.error}`
+        : aborted
+          ? `Прервано исполнителем: ${dto.error}`
+          : dto.error,
       failReason: canRetry ? null : (dto.reason ?? 'OTHER'),
       supplierId: dto.supplierId ?? undefined,
       ...release
@@ -585,8 +614,8 @@ export async function reportPlacement(id: number, dto: PlacementResultDto, auth:
   if (!canRetry) {
     // Нет товара / другая цена - покупателю нужно позвонить
     if (dto.reason === 'OUT_OF_STOCK' || dto.reason === 'PRICE_CHANGED') await calls.markForCall(prisma, id, dto.reason);
-    // Ошибки подряд - поставщик может встать на паузу (если задан лимит в карточке)
-    await supplierHealth.onPlacementFailed(dto.supplierId ?? order.supplierId, {
+    // Ошибки подряд - поставщик может встать на паузу (если задан лимит в карточке). Ручная остановка - не ошибка поставщика
+    if (!aborted) await supplierHealth.onPlacementFailed(dto.supplierId ?? order.supplierId, {
       reason: dto.reason ?? 'OTHER',
       orderId: id,
       crmId: order.originalId,
@@ -594,10 +623,12 @@ export async function reportPlacement(id: number, dto: PlacementResultDto, auth:
     });
     await crm.enqueueStatus(order, await settings.ownStatusId('ON_FAILED'), 'placement-failed');
     await tickets.raise({
-      title: `Ошибка размещения заказа у поставщика (CRM #${order.originalId})`,
+      title: aborted
+        ? `Задание прервано исполнителем (CRM #${order.originalId})`
+        : `Ошибка размещения заказа у поставщика (CRM #${order.originalId})`,
       message: dto.error,
       source: auth?.type === 'apiKey' ? 'BAS' : 'PANEL',
-      severity: 'HIGH',
+      severity: aborted ? 'MEDIUM' : 'HIGH',
       orderId: id,
       dedupeKey: `order:${id}:placement`,
       screenshots: screenshotsFrom(dto)
@@ -836,6 +867,15 @@ export async function update(id: number, dto: UpdateOrderDto, actor?: OrderActor
         'если заказа там нет - подтвердите (confirmNoOrder=true); если есть - не повторяйте, укажите ТТН вручную, когда она появится'
     );
   }
+  // «Вернуть в очередь» у задания, ждущего паузы автоповтора: снять паузу - выдать сразу (статус и так NEW)
+  if (dto.taskStatus === 'NEW' && order.taskStatus === 'NEW') {
+    if (order.retryAt) {
+      await prisma.order.updateMany({ where: { id, taskStatus: 'NEW' }, data: { retryAt: null } });
+    }
+    const { taskStatus: _t, force: _f, confirmNoOrder: _c, ...rest } = dto;
+    if (!Object.keys(rest).length) return getById(id);
+    dto = rest;
+  }
   const supplierChanged = dto.supplierId !== undefined && dto.supplierId !== order.supplierId;
   const ttnChanged = dto.deliveryNumber !== undefined && dto.deliveryNumber !== order.deliveryNumber;
   // Поля, которыми пользуется BAS при оформлении: у задания в работе их менять нельзя
@@ -867,7 +907,9 @@ export async function update(id: number, dto: UpdateOrderDto, actor?: OrderActor
             failReason: null,
             canceledBy: null,
             decisionReasons: [],
-            placementUncertain: false
+            placementUncertain: false,
+            // Вернули вручную - выдать сразу, без паузы автоповтора
+            retryAt: null
           }),
           // Возврат в очередь: если оператор ещё не выбрал «от поставщика» - остатки склада проверяем заново
           ...(dto.taskStatus === 'NEW' &&
@@ -1017,6 +1059,7 @@ export async function releaseStaleLocks() {
       where: { id: o.id, taskStatus: 'PROCESSING', lockedAt: { lt: threshold } },
       data: {
         taskStatus: requeue ? 'NEW' : 'FAILED',
+        retryAt: requeue ? retryAtFor(o.attempts) : null,
         failReason: requeue ? null : 'NO_RESPONSE',
         // Исполнитель пропал посреди работы: заказ у поставщика мог создаться
         placementUncertain: !requeue,

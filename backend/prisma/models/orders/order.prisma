@@ -14,6 +14,8 @@ model Order {
   errorMessage String?  @map("error_message")
   // Причина ошибки (для статуса в CRM и аналитики)
   failReason FailReason? @map("fail_reason")
+  /// Повтор после временной ошибки исполнителя - не раньше (claim до этого задание не выдаёт)
+  retryAt    DateTime? @map("retry_at")
   /// Неизвестно, оформлен ли заказ у поставщика: возврат в очередь - только после подтверждения «заказа нет»
   placementUncertain Boolean @default(false) @map("placement_uncertain")
   // Последний статус автозаказа, отправленный в CRM (код, см. crm-task-status.ts)
@@ -257,6 +259,7 @@ enum FailReason {
   MARKETPLACE_FAILED // не удалось поставить ТТН на маркетплейс
   NO_RESPONSE        // BAS взял задание и не ответил
   CART_MISMATCH      // корзина у поставщика не совпала с заказом - BAS не оформил
+  ABORTED            // исполнитель прервал задание вручную (оператор остановил) - без автоповтора
   OTHER
 
   @@map("fail_reason")

@@ -1,0 +1,30 @@
+// Привязка Telegram-аккаунта к пользователю сервиса. Права в боте = роль пользователя.
+model TelegramLink {
+  id             Int            @id @default(autoincrement())
+  userId         Int            @unique @map("user_id")
+  user           User           @relation(fields: [userId], references: [id], onDelete: Cascade)
+  telegramUserId BigInt         @unique @map("telegram_user_id")
+  chatId         BigInt         @map("chat_id")
+  username       String?
+  // Уведомления о тикетах/алармах
+  notify         Boolean        @default(true)
+  minSeverity    TicketSeverity @default(MEDIUM) @map("min_severity")
+  createdAt      DateTime       @default(now()) @map("created_at")
+  lastSeenAt     DateTime?      @map("last_seen_at")
+
+  @@map("telegram_links")
+}
+
+// Одноразовые коды привязки (в БД - SHA-256 кода), живут 10 минут
+model TelegramLinkCode {
+  id        Int       @id @default(autoincrement())
+  codeHash  String    @unique @map("code_hash")
+  userId    Int       @map("user_id")
+  user      User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  expiresAt DateTime  @map("expires_at")
+  usedAt    DateTime? @map("used_at")
+  createdAt DateTime  @default(now()) @map("created_at")
+
+  @@index([userId])
+  @@map("telegram_link_codes")
+}

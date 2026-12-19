@@ -1,0 +1,77 @@
+// Состояние и настройки опроса CRM (одна строка на провайдера, id = "salesdrive")
+model CrmSyncState {
+  id              String    @id
+  enabled         Boolean   @default(true)
+  intervalSec     Int       @default(120) @map("interval_sec")
+  // Курсор: максимальный updateAt заявки, который уже обработан (время CRM)
+  cursor          DateTime?
+  isRunning       Boolean   @default(false) @map("is_running")
+  lastRunAt       DateTime? @map("last_run_at")
+  lastSuccessAt   DateTime? @map("last_success_at")
+  lastError       String?   @map("last_error")
+  lastFetched     Int       @default(0) @map("last_fetched")
+  lastCreated     Int       @default(0) @map("last_created")
+  lastUpdated     Int       @default(0) @map("last_updated")
+  // Доп. фильтры к запросу: { "statusId": [1,2], ... } - уходят как filter[...]
+  extraFilters    Json?     @map("extra_filters")
+  // Значения для колонки «Статус автозамовлення» в CRM: { "PLACED": 12, ... } (ID опций списка).
+  // Не задано - пишется текст статуса.
+  taskStatusValues Json?    @map("task_status_values")
+  // Мониторинг отказов: отдельный опрос заявок со статусами отказа
+  monitorCursor    DateTime? @map("monitor_cursor")
+  monitorLastRunAt DateTime? @map("monitor_last_run_at")
+  monitorLastError String?   @map("monitor_last_error")
+  // Отслеживание исходов заказов (забрал / возврат) по статусам CRM
+  outcomeCursor    DateTime? @map("outcome_cursor")
+  outcomeLastRunAt DateTime? @map("outcome_last_run_at")
+  outcomeLastError String?   @map("outcome_last_error")
+  updatedAt       DateTime  @updatedAt @map("updated_at")
+
+  @@map("crm_sync_state")
+}
+
+// Журнал запросов к CRM - для соблюдения лимитов (10/мин, 100/час, 1000/сутки)
+// даже после перезапуска сервиса.
+model CrmRequestLog {
+  id         Int      @id @default(autoincrement())
+  provider   String
+  endpoint   String
+  statusCode Int?     @map("status_code")
+  durationMs Int?     @map("duration_ms")
+  createdAt  DateTime @default(now()) @map("created_at")
+
+  @@index([provider, createdAt])
+  @@map("crm_request_log")
+}
+
+// Очередь записи в CRM (outbox): изменения не теряются при сбоях/лимитах SalesDrive,
+// а ответ BAS не ждёт CRM.
+model CrmOutbox {
+  id            Int             @id @default(autoincrement())
+  provider      String          @default("salesdrive")
+  // ID заявки в CRM
+  crmId         String          @map("crm_id")
+  orderId       Int?            @map("order_id")
+  order         Order?          @relation(fields: [orderId], references: [id], onDelete: SetNull)
+  // Что пишем: TASK_ID, TTN, STATUS, ... - для логов и отладки
+  kind          String
+  data          Json
+  status        CrmOutboxStatus @default(PENDING)
+  attempts      Int             @default(0)
+  nextAttemptAt DateTime        @default(now()) @map("next_attempt_at")
+  lastError     String?         @map("last_error")
+  sentAt        DateTime?       @map("sent_at")
+  createdAt     DateTime        @default(now()) @map("created_at")
+
+  @@index([status, nextAttemptAt])
+  @@index([crmId])
+  @@map("crm_outbox")
+}
+
+enum CrmOutboxStatus {
+  PENDING
+  SENT
+  FAILED
+
+  @@map("crm_outbox_status")
+}

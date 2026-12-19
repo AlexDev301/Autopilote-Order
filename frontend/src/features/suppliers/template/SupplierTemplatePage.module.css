@@ -1,0 +1,25 @@
+/* Карточка варианта шаблона: выбранная - графитовая рамка, ненужная поставщику - приглушена */
+.tile {
+  display: block;
+  padding: var(--mantine-spacing-md);
+  border: 1px solid var(--app-border);
+  border-radius: var(--mantine-radius-lg);
+  background: var(--app-surface);
+  transition:
+    border-color 120ms ease,
+    box-shadow 120ms ease;
+
+  @mixin hover {
+    border-color: var(--mantine-color-default-border);
+    box-shadow: var(--mantine-shadow-xs);
+  }
+
+  &[data-active] {
+    border-color: var(--mantine-color-text);
+    box-shadow: 0 0 0 1px var(--mantine-color-text);
+  }
+
+  &[data-muted] {
+    opacity: 0.6;
+  }
+}

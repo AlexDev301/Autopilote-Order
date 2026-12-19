@@ -1,0 +1,235 @@
+{
+  "commentTemplate": "Заказ {{order.crmId}}, наложка {{order.codAmount}}",
+  "searchStartUrl": "https://supplier.example/catalog",
+  "searchUrlTemplate": "https://supplier.example/search?q={{search.query}}",
+  "searchQueryTemplate": "{{item.sku}}",
+  "forms": [
+    {
+      "name": "Вход",
+      "pageType": "LOGIN",
+      "urlPattern": "https://supplier.example/login",
+      "steps": [
+        {
+          "name": "Логин",
+          "action": "FILL",
+          "selector": "#login",
+          "valueSource": "credentials.login"
+        },
+        {
+          "name": "Пароль",
+          "action": "FILL",
+          "selector": "#pass",
+          "valueSource": "credentials.password"
+        },
+        {
+          "name": "Войти",
+          "action": "CLICK",
+          "selector": "button[type=submit]",
+          "waitAfterMs": 1500
+        }
+      ]
+    },
+    {
+      "name": "Поиск",
+      "pageType": "SEARCH",
+      "urlPattern": "{{search.url}}",
+      "steps": [
+        {
+          "name": "Строка поиска",
+          "action": "FILL",
+          "selector": "#search",
+          "valueSource": "search.query",
+          "required": false
+        },
+        {
+          "name": "Первый результат",
+          "action": "CLICK",
+          "selector": ".search-result a"
+        }
+      ]
+    },
+    {
+      "name": "Товар",
+      "pageType": "PRODUCT",
+      "steps": [
+        {
+          "name": "Вариант",
+          "action": "SELECT",
+          "selector": "select.variant",
+          "valueSource": "item.variant",
+          "required": false
+        },
+        {
+          "name": "Количество",
+          "action": "FILL",
+          "selector": "input.qty",
+          "valueSource": "item.quantity"
+        },
+        {
+          "name": "В корзину",
+          "action": "CLICK",
+          "selector": ".buy"
+        }
+      ]
+    },
+    {
+      "name": "Оформление заказа",
+      "pageType": "CHECKOUT",
+      "urlPattern": "https://supplier.example/checkout",
+      "steps": [
+        {
+          "name": "Телефон",
+          "action": "FILL",
+          "selector": "#phone",
+          "valueSource": "recipient.phone",
+          "options": {
+            "format": "local"
+          }
+        },
+        {
+          "name": "Фамилия",
+          "action": "FILL",
+          "selector": "#last-name",
+          "valueSource": "recipient.lastName",
+          "condition": "SUPPLIER_TTN"
+        },
+        {
+          "name": "Имя",
+          "action": "FILL",
+          "selector": "#first-name",
+          "valueSource": "recipient.firstName",
+          "condition": "SUPPLIER_TTN"
+        },
+        {
+          "name": "Город",
+          "action": "FILL",
+          "selector": "#city",
+          "valueSource": "delivery.city",
+          "condition": "SUPPLIER_TTN"
+        },
+        {
+          "name": "Отделение",
+          "action": "FILL",
+          "selector": "#warehouse",
+          "valueSource": "delivery.branch",
+          "condition": "SUPPLIER_TTN"
+        },
+        {
+          "name": "Количество (строка товара)",
+          "action": "FILL",
+          "selector": "table.cart tr:nth-child({{item.index}}) input.qty",
+          "valueSource": "item.quantity",
+          "description": "Повторяется для каждой позиции заказа"
+        },
+        {
+          "name": "Цена продажи (строка товара)",
+          "action": "FILL",
+          "selector": "table.cart tr:nth-child({{item.index}}) input.sale-price",
+          "valueSource": "item.price",
+          "condition": "SUPPLIER_TTN",
+          "options": {
+            "format": "int"
+          },
+          "description": "По этой цене поставщик оформит наложенный платёж"
+        },
+        {
+          "name": "Доставка по своей ТТН",
+          "action": "CHECK",
+          "selector": "#own-ttn",
+          "condition": "OWN_TTN"
+        },
+        {
+          "name": "Номер ТТН",
+          "fieldKey": "ttnNumber",
+          "action": "FILL",
+          "selector": "#ttn",
+          "valueSource": "ttn.number",
+          "condition": "OWN_TTN"
+        },
+        {
+          "name": "PDF ТТН",
+          "action": "UPLOAD",
+          "selector": "input[type=file]",
+          "valueSource": "ttn.fileUrl",
+          "condition": "OWN_TTN_FILE"
+        },
+        {
+          "name": "Служба доставки",
+          "action": "SELECT",
+          "selector": "#carrier",
+          "valueSource": "delivery.provider",
+          "options": {
+            "map": {
+              "novaposhta": "np",
+              "ukrposhta": "up"
+            }
+          }
+        },
+        {
+          "name": "Комментарий",
+          "action": "FILL",
+          "selector": "#comment",
+          "valueSource": "supplier.comment"
+        },
+        {
+          "name": "Оформить",
+          "action": "CLICK",
+          "selector": "#submit",
+          "waitAfterMs": 2000
+        }
+      ]
+    },
+    {
+      "name": "Заказ оформлен",
+      "pageType": "SUCCESS",
+      "steps": [
+        {
+          "name": "Номер заказа",
+          "fieldKey": "supplierOrderId",
+          "action": "READ",
+          "selectorType": "XPATH",
+          "selector": "//span[@class='order-no']"
+        }
+      ]
+    },
+    {
+      "name": "ТТН поставщика",
+      "pageType": "TTN",
+      "condition": "SUPPLIER_TTN",
+      "urlPattern": "https://supplier.example/orders",
+      "steps": [
+        {
+          "name": "ТТН",
+          "fieldKey": "ttnNumber",
+          "action": "READ",
+          "selector": ".order-ttn"
+        }
+      ]
+    }
+  ],
+  "popups": [
+    {
+      "name": "Баннер акции",
+      "selector": "div.promo-modal",
+      "closeSelector": "div.promo-modal button.close",
+      "description": "Появляется на любой странице через пару секунд после загрузки"
+    },
+    {
+      "name": "Согласие на cookies",
+      "selector": "#cookie-banner",
+      "closeSelector": "#cookie-banner .accept",
+      "pageTypes": []
+    },
+    {
+      "name": "Подписка на новости в корзине",
+      "selectorType": "XPATH",
+      "selector": "//div[contains(@class,'subscribe-popup')]",
+      "closeKey": "Escape",
+      "pageTypes": [
+        "CART",
+        "CHECKOUT"
+      ],
+      "waitAfterMs": 500
+    }
+  ]
+}

@@ -1,0 +1,30 @@
+.wrapper {
+  display: grid;
+  grid-template-columns: minmax(0, 1.05fr) minmax(0, 1fr);
+  min-height: 100dvh;
+
+  @media (max-width: $mantine-breakpoint-md) {
+    grid-template-columns: 1fr;
+  }
+}
+
+/* Левая половина: графит в цветах логотипа с мягким красным отсветом */
+.brand {
+  display: flex;
+  align-items: center;
+  padding: 64px;
+  color: var(--mantine-color-white);
+  background:
+    radial-gradient(520px 380px at 90% 8%, rgb(225 15 23 / 0.28), transparent 65%),
+    radial-gradient(700px 500px at 0% 100%, rgb(255 255 255 / 0.06), transparent 60%),
+    linear-gradient(150deg, #1c1c1f 0%, #0d0d0f 100%);
+
+  @media (max-width: $mantine-breakpoint-md) {
+    display: none;
+  }
+}
+
+.formSide {
+  padding: var(--mantine-spacing-xl);
+  background: var(--app-bg);
+}

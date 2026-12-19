@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="150 150 920 920">
+  <!-- В тёмной теме браузера буквы светлые, иначе вкладка «пропадает» -->
+  <style>.ink{fill:#161616}@media (prefers-color-scheme:dark){.ink{fill:#f2f2f2}}</style>
+  <path class="ink" d="M168 800 L415 390 L693 800 L587 800 L417 540 L260 800 Z"/>
+  <path fill="#E10F17" d="M384 653 L468 653 L371 800 L291 800 Z"/>
+  <path class="ink" fill-rule="evenodd" d="M835 386 a216 216 0 1 0 0.01 0 Z M835 458 a145 145 0 1 1 -0.01 0 Z"/>
+</svg>

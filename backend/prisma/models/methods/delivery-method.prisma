@@ -1,0 +1,61 @@
+model DeliveryMethod {
+  id        Int      @id @default(autoincrement())
+  name      String
+  crmId     Int      @unique @map("crm_code")
+  isActive  Boolean  @default(true) @map("is_active")
+  // Ссылка на PDF ТТН: {base} - адрес SalesDrive, {ttn} - номер. Пусто: для Новой почты - SALESDRIVE_TTN_PDF_URL из .env
+  ttnPdfUrl String?  @map("ttn_pdf_url")
+  createdAt DateTime @default(now())
+  //links
+  orders    Order[]
+
+  @@map("delivery_methods")
+}
+
+// Отделение Новой почты из справочника НП (getWarehouses): название как на сайтах («Пункт №931 (до 10 кг): ...»)
+model NpWarehouse {
+  ref         String    @id
+  number      String?
+  cityRef     String?   @map("city_ref")
+  cityName    String?   @map("city_name")
+  // Вид: Branch (отделение), Postomat (почтомат), Store (пункт в магазине) и т.п. - CategoryOfWarehouse НП
+  category    String?
+  description String
+  fetchedAt   DateTime  @default(now()) @map("fetched_at")
+  // Когда отделение было в последней полной загрузке справочника; не было - закрыто, удаляется
+  syncedAt    DateTime? @map("synced_at")
+
+  @@index([cityRef])
+  @@map("np_warehouses")
+}
+
+// Населённый пункт Новой почты (getCities): «Київ (місто) Київська область»
+model NpCity {
+  ref             String    @id
+  description     String
+  // «місто», «село», «селище міського типу»...
+  typeDescription String?   @map("type_description")
+  // Область без слова «область»: «Київська»
+  areaDescription String?   @map("area_description")
+  fetchedAt       DateTime  @default(now()) @map("fetched_at")
+  syncedAt        DateTime? @map("synced_at")
+
+  @@map("np_cities")
+}
+
+// Состояние загрузки справочника НП (одна строка)
+model NpSyncState {
+  id            String    @id
+  isRunning     Boolean   @default(false) @map("is_running")
+  startedAt     DateTime? @map("started_at")
+  lastSuccessAt DateTime? @map("last_success_at")
+  lastError     String?   @map("last_error")
+  lastErrorAt   DateTime? @map("last_error_at")
+  total         Int       @default(0)
+  citiesTotal   Int       @default(0) @map("cities_total")
+  removed       Int       @default(0)
+  /// Удалено населённых пунктов при последней полной загрузке (removed - отделения)
+  citiesRemoved Int       @default(0) @map("cities_removed")
+
+  @@map("np_sync_state")
+}

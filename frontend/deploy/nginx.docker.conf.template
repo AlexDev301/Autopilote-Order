@@ -1,0 +1,54 @@
+# nginx панели в Docker (Coolify). HTTPS и домен - у прокси Coolify (Traefik/Caddy), сюда приходит HTTP на порт 80.
+# ${BACKEND_URL} подставляется при старте контейнера (envsubst образа nginx).
+
+# Схема от прокси Coolify (https); если заголовка нет - схема этого соединения
+map $http_x_forwarded_proto $fwd_proto {
+    default $http_x_forwarded_proto;
+    ''      $scheme;
+}
+
+server {
+    listen 80;
+    server_name _;
+
+    root /usr/share/nginx/html;
+    index index.html;
+
+    # Базовые заголовки безопасности
+    add_header X-Content-Type-Options nosniff always;
+    add_header Referrer-Policy strict-origin-when-cross-origin always;
+    add_header X-Frame-Options DENY always;
+
+    # DNS Docker: адрес бэкенда ищется при запросе, а не при старте nginx
+    # (иначе панель не запустится, пока бэкенд ещё не поднялся)
+    resolver 127.0.0.11 valid=10s ipv6=off;
+
+    # API - именно "/api/" со слешем: страница панели /api-keys не должна уходить на бэкенд
+    location /api/ {
+        set $backend ${BACKEND_URL};
+        proxy_pass $backend;
+        proxy_http_version 1.1;
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $fwd_proto;
+        proxy_set_header X-Forwarded-Host $host;
+        # Скриншоты и PDF ТТН - до 15 МБ
+        client_max_body_size 20m;
+        proxy_read_timeout 120s;
+        proxy_send_timeout 120s;
+    }
+
+    # Файлы сборки с хэшем в имени - кэшируем «навсегда»
+    location /assets/ {
+        expires 1y;
+        add_header Cache-Control "public, immutable";
+        try_files $uri =404;
+    }
+
+    # SPA: любой путь панели (/orders/5, /settings) отдаёт index.html; сам index.html не кэшируем
+    location / {
+        add_header Cache-Control "no-cache";
+        try_files $uri /index.html;
+    }
+}

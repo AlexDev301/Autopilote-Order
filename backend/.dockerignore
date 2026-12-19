@@ -1,0 +1,13 @@
+# Не попадает в образ: секреты, зависимости и сборки с машины разработчика, тесты
+.env
+.env.*
+!.env.example
+node_modules
+dist
+src/generated
+src/__*
+tests
+coverage
+*.log
+.git
+.windsurf

@@ -1,0 +1,32 @@
+// Файлы, загруженные в S3 через сервис
+model StoredFile {
+  id           Int      @id @default(autoincrement())
+  key          String   @unique
+  bucket       String
+  kind         FileKind
+  originalName String   @map("original_name")
+  mimeType     String   @map("mime_type")
+  size         Int
+  sha256       String
+  // Кто загрузил: user:<id> / apikey:<id>
+  uploadedBy   String?  @map("uploaded_by")
+  createdAt    DateTime @default(now()) @map("created_at")
+  // Скриншот задания: к какому заданию и шагу относится (счётчик, ротация)
+  orderId      Int?     @map("order_id")
+  order        Order?   @relation(fields: [orderId], references: [id], onDelete: SetNull)
+  stepName     String?  @map("step_name")
+  // BEFORE / AFTER (по настройке шага), ERROR (при ошибке), OTHER
+  phase        String?
+
+  @@index([kind, createdAt])
+  @@index([orderId])
+  @@map("files")
+}
+
+enum FileKind {
+  TTN
+  SCREENSHOT
+  OTHER
+
+  @@map("file_kind")
+}

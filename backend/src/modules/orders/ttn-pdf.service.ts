@@ -1,0 +1,239 @@
+import { env } from '@/config/env';
+import { prisma } from '@/lib/prisma';
+import { isS3Configured } from '@/lib/s3';
+import { carrierFromProvider } from '@/modules/crm/salesdrive/salesdrive.client';
+import * as files from '@/modules/files/files.service';
+import * as tickets from '@/modules/tickets/tickets.service';
+import { HttpError } from '@/shared/errors/http-error';
+
+// PDF ТТН из SalesDrive (или другого сайта) по ссылке способа доставки:
+//   delivery_methods.ttn_pdf_url, напр. {base}/nova-poshta/print-marking/{ttn}/1/?formId=1;
+//   без своей ссылки для Новой почты - SALESDRIVE_TTN_PDF_URL из .env.
+// Скачиваем, проверяем, что это PDF, и кладём в S3 (kind=TTN) - ссылка уходит BAS в ttnFileDownloadUrl.
+// Только для заданий «отправка по нашей ТТН» с требованием файла (ttnMode=OWN_TTN, ttnFileRequired).
+
+const MAX_PDF_BYTES = 20 * 1024 * 1024;
+
+export function isTtnPdfEnabled() {
+  return env.SALESDRIVE_TTN_PDF_ENABLED && isS3Configured();
+}
+
+/** Ссылка на PDF по шаблону ({base} - адрес SalesDrive, {ttn} - номер); по умолчанию - SALESDRIVE_TTN_PDF_URL */
+export function ttnPdfUrl(ttn: string, template: string = env.SALESDRIVE_TTN_PDF_URL) {
+  const base = env.SALESDRIVE_URL.replace(/\/$/, '');
+  return template.replace('{base}', base).replace('{ttn}', encodeURIComponent(ttn));
+}
+
+/**
+ * Шаблон ссылки на PDF для задания: у способа доставки своя ссылка (панель → Настройки → PDF ТТН),
+ * иначе для Новой почты - SALESDRIVE_TTN_PDF_URL из .env. null - ссылки нет, PDF не скачать.
+ */
+export function pdfUrlTemplateFor(order: { deliveryProvider: string | null; deliveryMethod: { ttnPdfUrl: string | null } | null }) {
+  if (order.deliveryMethod?.ttnPdfUrl) return order.deliveryMethod.ttnPdfUrl;
+  return supportsCarrier(order.deliveryProvider) ? env.SALESDRIVE_TTN_PDF_URL : null;
+}
+
+const NO_URL = 'Для способа доставки этого заказа не задана ссылка на PDF ТТН (Настройки → PDF ТТН по способам доставки)';
+
+/** Шаблон ссылки - только для Новой Почты */
+export function supportsCarrier(deliveryProvider: string | null) {
+  return carrierFromProvider(deliveryProvider) === 'novaposhta';
+}
+
+export async function downloadTtnPdf(ttn: string, template?: string): Promise<Buffer> {
+  let url = ttnPdfUrl(ttn, template);
+  const allowedOrigin = new URL(env.SALESDRIVE_URL).origin;
+  // Ключ API - только на адрес SalesDrive: ссылка способа доставки может вести на другой сайт
+  const apiKey = env.SALESDRIVE_TTN_PDF_SEND_API_KEY && new URL(url).origin === allowedOrigin ? env.SALESDRIVE_API_KEY : undefined;
+
+  // С ключом API редиректы обрабатываем сами: только на тот же origin, что SALESDRIVE_URL,
+  // иначе ключ ушёл бы на чужой сервер
+  let res: Response | undefined;
+  for (let hop = 0; hop <= 3; hop++) {
+    res = await fetch(url, {
+      // Accept - как у браузера: со строгим «application/pdf» SalesDrive отвечает 406 (не умеет отдать такой тип),
+      // хотя по ссылке PDF. Что пришёл именно PDF, проверяем ниже по содержимому (%PDF-)
+      headers: {
+        Accept: 'application/pdf,application/octet-stream;q=0.9,*/*;q=0.8',
+        'User-Agent': 'Mozilla/5.0 (compatible; AutoOrder/1.0)',
+        ...(apiKey && { 'X-Api-Key': apiKey })
+      },
+      redirect: apiKey ? 'manual' : 'follow',
+      signal: AbortSignal.timeout(30_000)
+    });
+    if (!apiKey || res.status < 300 || res.status >= 400) break;
+    const location = res.headers.get('location');
+    if (!location) throw new Error(`Редирект без Location при скачивании ${url}`);
+    const next = new URL(location, url);
+    if (next.origin !== allowedOrigin) {
+      throw new Error(`Редирект на другой домен (${next.origin}) - ключ API не отправляем`);
+    }
+    url = next.toString();
+    if (hop === 3) throw new Error('Слишком много редиректов');
+  }
+  if (!res || !res.ok) throw new Error(`HTTP ${res?.status} при скачивании ${url}`);
+
+  const declared = Number(res.headers.get('content-length') ?? 0);
+  if (declared > MAX_PDF_BYTES) throw new Error(`PDF слишком большой: ${declared} байт`);
+
+  // Читаем потоком и обрываем, как только превышен лимит (content-length может врать или отсутствовать)
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  const reader = res.body?.getReader();
+  if (reader) {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      total += value.byteLength;
+      if (total > MAX_PDF_BYTES) {
+        await reader.cancel().catch(() => undefined);
+        throw new Error(`PDF слишком большой: больше ${MAX_PDF_BYTES} байт`);
+      }
+      chunks.push(value);
+    }
+  }
+  const buf = Buffer.concat(chunks);
+  if (buf.subarray(0, 5).toString('latin1') !== '%PDF-') {
+    const type = res.headers.get('content-type') ?? 'unknown';
+    const hint = type.includes('html') ? ' - пришла HTML-страница (ТТН ещё не создана или нужна авторизация)' : '';
+    throw new Error(`Ответ не PDF (${type})${hint}`);
+  }
+  return buf;
+}
+
+function backoffMs(attempts: number) {
+  return Math.min(60_000 * 2 ** Math.max(0, attempts - 1), 2 * 60 * 60_000); // 1м, 2м, 4м ... до 2ч
+}
+
+/**
+ * Скачать PDF ТТН для задания и привязать к нему. Ошибки фиксируются в задании
+ * (повтор - в watchdog), после SALESDRIVE_TTN_PDF_MAX_ATTEMPTS - тикет.
+ * force - ручной запуск: игнорирует счётчик попыток и уже привязанный файл.
+ */
+export async function fetchForOrder(orderId: number, opts: { force?: boolean } = {}) {
+  const order = await prisma.order.findUnique({
+    where: { id: orderId },
+    select: {
+      id: true,
+      originalId: true,
+      deliveryNumber: true,
+      deliveryProvider: true,
+      ttnFileKey: true,
+      ttnPdfAttempts: true,
+      ttnMode: true,
+      ttnFileRequired: true,
+      deliveryMethod: { select: { ttnPdfUrl: true } }
+    }
+  });
+  if (!order) throw HttpError.notFound('Order not found');
+  const template = pdfUrlTemplateFor(order);
+  if (!order.deliveryNumber) throw HttpError.conflict('У задания нет ТТН');
+  // Автоматически - только если поставщику нужен файл; вручную (force) - всегда
+  if (!opts.force && !(order.ttnMode === 'OWN_TTN' && order.ttnFileRequired)) return { status: 'not_required' as const };
+  if (!isTtnPdfEnabled()) throw HttpError.serviceUnavailable('Скачивание PDF ТТН выключено или не настроен S3');
+  if (!opts.force && order.ttnFileKey) return { status: 'exists' as const, key: order.ttnFileKey };
+  if (!template) throw HttpError.conflict(NO_URL);
+
+  // Захват скачивания: один процесс за раз (сразу после установки ТТН и повтор из watchdog не пересекутся)
+  if (!opts.force) {
+    const now = new Date();
+    const { count } = await prisma.order.updateMany({
+      where: { id: order.id, ttnPdfNextAt: { lte: now } },
+      data: { ttnPdfNextAt: new Date(now.getTime() + 5 * 60_000) }
+    });
+    if (!count) return { status: 'busy' as const };
+  }
+
+  const ttn = order.deliveryNumber;
+  try {
+    const pdf = await downloadTtnPdf(ttn, template);
+    const stored = await files.store({ buffer: pdf, originalName: `TTN-${ttn}.pdf`, kind: 'TTN' });
+    // Если пока качали, ТТН у задания сменили - не привязываем чужой файл
+    const { count } = await prisma.order.updateMany({
+      where: { id: order.id, deliveryNumber: ttn },
+      data: { ttnFileKey: stored.key, ttnPdfNextAt: null, ttnPdfLastError: null, ttnPdfAttempts: order.ttnPdfAttempts + 1 }
+    });
+    return { status: count ? ('saved' as const) : ('stale' as const), key: stored.key, file: stored };
+  } catch (err) {
+    const message = err instanceof Error ? err.message : String(err);
+    const attempts = order.ttnPdfAttempts + 1;
+    const giveUp = attempts >= env.SALESDRIVE_TTN_PDF_MAX_ATTEMPTS;
+    await prisma.order.update({
+      where: { id: order.id },
+      data: {
+        ttnPdfAttempts: attempts,
+        ttnPdfLastError: message.slice(0, 1000),
+        ttnPdfNextAt: giveUp ? null : new Date(Date.now() + backoffMs(attempts))
+      }
+    });
+    if (giveUp) {
+      await tickets.raise({
+        title: `Не удалось скачать PDF ТТН ${ttn} (CRM #${order.originalId})`,
+        message: `${message}\nСсылка: ${ttnPdfUrl(ttn, template)}\nПопыток: ${attempts}`,
+        source: 'BACKEND',
+        severity: 'MEDIUM',
+        orderId: order.id,
+        dedupeKey: `order:${order.id}:ttn-pdf`
+      });
+    }
+    if (opts.force) throw HttpError.badRequest(`Не удалось скачать PDF ТТН: ${message}`);
+    return { status: 'error' as const, error: message, attempts, retryAt: giveUp ? null : new Date(Date.now() + backoffMs(attempts)) };
+  }
+}
+
+/**
+ * Ставит задание в очередь на скачивание PDF, если поставщику нужен файл ТТН.
+ * Вызывается, когда у задания появилась/сменилась ТТН или назначился поставщик.
+ */
+export async function schedule(orderId: number) {
+  if (!isTtnPdfEnabled()) return;
+  const order = await prisma.order.findUnique({
+    where: { id: orderId },
+    select: {
+      deliveryNumber: true,
+      deliveryProvider: true,
+      ttnFileKey: true,
+      ttnMode: true,
+      ttnFileRequired: true,
+      deliveryMethod: { select: { ttnPdfUrl: true } }
+    }
+  });
+  if (!order?.deliveryNumber || order.ttnFileKey || order.ttnMode !== 'OWN_TTN' || !order.ttnFileRequired) return;
+  if (!pdfUrlTemplateFor(order)) {
+    await prisma.order.update({
+      where: { id: orderId },
+      data: { ttnPdfLastError: `${NO_URL} - загрузите файл вручную` }
+    });
+    return;
+  }
+  // Попытка доступна сразу: её захватит либо немедленный запуск ниже, либо watchdog (захват атомарный)
+  await prisma.order.update({
+    where: { id: orderId },
+    data: { ttnPdfAttempts: 0, ttnPdfNextAt: new Date(), ttnPdfLastError: null }
+  });
+  // Пробуем сразу, не задерживая ответ BAS
+  setImmediate(() => {
+    fetchForOrder(orderId).catch(err => console.error('[ttn-pdf] immediate fetch failed', err));
+  });
+}
+
+/** Watchdog: повторы скачивания по расписанию */
+export async function processDue(limit = 10) {
+  if (!isTtnPdfEnabled()) return 0;
+  const due = await prisma.order.findMany({
+    where: {
+      ttnPdfNextAt: { lte: new Date() },
+      ttnFileKey: null,
+      deliveryNumber: { not: null },
+      ttnMode: 'OWN_TTN',
+      ttnFileRequired: true
+    },
+    select: { id: true },
+    orderBy: { ttnPdfNextAt: 'asc' },
+    take: limit
+  });
+  for (const o of due) {
+    await fetchForOrder(o.id).catch(err => console.error('[ttn-pdf] fetch failed', err));
+  }
+  return due.length;
+}

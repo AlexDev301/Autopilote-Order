@@ -1,0 +1,83 @@
+import { authenticate } from '@/shared/middlewares/authenticate';
+import { validate } from '@/shared/middlewares/validate';
+import { itemIdParamsSchema, type ItemIdParams } from '@/shared/schemas/search.schemas';
+import { upload } from '@/modules/files/upload.middleware';
+import { Router } from 'express';
+import * as c from './orders.controller';
+import * as ordersService from './orders.service';
+import {
+  claimSchema,
+  decisionSchema,
+  crmIdParamsSchema,
+  getOrderQuerySchema,
+  listOrdersQuerySchema,
+  marketplaceResultSchema,
+  placementResultSchema,
+  heartbeatSchema,
+  retrySchema,
+  ttnWaitSchema,
+  ttnSchema,
+  unavailableSchema,
+  updateOrderSchema,
+  callSchema
+} from './orders.schema';
+
+export const ordersRouter = Router();
+
+const read = authenticate({ scopes: ['orders:read'] });
+const work = authenticate({ scopes: ['orders:write'] });
+const panel = authenticate({ allow: ['user'] });
+
+// Чтение (панель и BAS)
+ordersRouter.get('/', read, validate({ query: listOrdersQuerySchema }), c.list);
+ordersRouter.get('/stats', read, c.stats);
+ordersRouter.get('/crm/:crmId', read, validate({ params: crmIdParamsSchema, query: getOrderQuerySchema }), c.getByCrmId);
+ordersRouter.get('/:id', read, validate({ params: itemIdParamsSchema, query: getOrderQuerySchema }), c.getById);
+// Скриншоты BAS по заданию (ссылки подписанные, только панели)
+ordersRouter.get('/:id/screenshots', panel, validate({ params: itemIdParamsSchema }), async (req, res) => {
+  res.json(await ordersService.screenshots((req.validated.params as ItemIdParams).id));
+});
+
+// Жизненный цикл задания (BAS по API-ключу; пользователь панели тоже может - вручную)
+ordersRouter.post('/claim', work, validate({ body: claimSchema }), c.claim);
+ordersRouter.post('/:id/placement', work, validate({ params: itemIdParamsSchema, body: placementResultSchema }), c.placementResult);
+// BAS ещё работает с заданием - продлить блокировку (раз в 1-2 минуты)
+ordersRouter.post('/:id/heartbeat', work, validate({ params: itemIdParamsSchema, body: heartbeatSchema }), c.heartbeat);
+// Нет товара у поставщика / не найден / другая цена
+ordersRouter.post('/:id/unavailable', work, validate({ params: itemIdParamsSchema, body: unavailableSchema }), c.unavailable);
+ordersRouter.post('/:id/ttn', work, validate({ params: itemIdParamsSchema, body: ttnSchema }), c.setTtn);
+// PDF ТТН: скачать заново из SalesDrive / получить ссылку
+ordersRouter.post('/:id/ttn-file/fetch', work, validate({ params: itemIdParamsSchema }), c.fetchTtnPdf);
+ordersRouter.get(
+  '/:id/ttn-file',
+  authenticate({ scopes: ['orders:read', 'files:read'] }),
+  validate({ params: itemIdParamsSchema }),
+  c.downloadTtnFile
+);
+
+// PDF ТТН от поставщика -> S3 (multipart, поле `file`)
+ordersRouter.post(
+  '/:id/ttn-file',
+  authenticate({ scopes: ['orders:write', 'files:write'] }),
+  upload.single('file'),
+  validate({ params: itemIdParamsSchema }),
+  c.uploadTtnFile
+);
+ordersRouter.post('/:id/marketplace', work, validate({ params: itemIdParamsSchema, body: marketplaceResultSchema }), c.marketplaceResult);
+
+// Управление из панели
+ordersRouter.patch('/:id', panel, validate({ params: itemIdParamsSchema, body: updateOrderSchema }), c.update);
+ordersRouter.post('/:id/retry', panel, validate({ params: itemIdParamsSchema, body: retrySchema }), c.retry);
+// ТТН не пришла вовремя - снова ждать её от поставщика (заказ у поставщика уже есть, в очередь оформления не возвращается)
+// Повторно загрузить заявку из CRM (даже если в CRM она не менялась)
+ordersRouter.post('/:id/crm-resync', panel, validate({ params: itemIdParamsSchema }), c.resyncFromCrm);
+ordersRouter.post('/:id/ttn-wait', panel, validate({ params: itemIdParamsSchema, body: ttnWaitSchema }), c.resumeTtnWait);
+// Товар есть на нашем складе: решение оператора и перепроверка по базе товаров
+ordersRouter.post('/:id/decision', panel, validate({ params: itemIdParamsSchema, body: decisionSchema }), c.decide);
+ordersRouter.post('/:id/stock-check', panel, validate({ params: itemIdParamsSchema }), c.recheckStock);
+ordersRouter.post('/:id/stock-check/skip', panel, validate({ params: itemIdParamsSchema }), c.skipStockCheck);
+// Проверка покупателя в BlackBox
+ordersRouter.post('/:id/buyer-check', panel, validate({ params: itemIdParamsSchema }), c.recheckBuyer);
+ordersRouter.post('/:id/buyer-check/skip', panel, validate({ params: itemIdParamsSchema }), c.skipBuyerCheck);
+// Обзвон покупателя
+ordersRouter.patch('/:id/call', panel, validate({ params: itemIdParamsSchema, body: callSchema }), c.setCall);

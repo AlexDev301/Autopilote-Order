@@ -1,0 +1,51 @@
+/* Глобальные стили поверх Mantine. Цвета - только через CSS-переменные темы */
+
+:root {
+  --app-bg: var(--mantine-color-gray-0);
+  --app-surface: var(--mantine-color-white);
+  --app-border: var(--mantine-color-gray-2);
+}
+
+[data-mantine-color-scheme='dark'] {
+  --app-bg: var(--mantine-color-dark-8);
+  --app-surface: var(--mantine-color-dark-7);
+  --app-border: var(--mantine-color-dark-5);
+}
+
+body {
+  background: var(--app-bg);
+  font-feature-settings: 'cv11', 'ss01';
+  -webkit-font-smoothing: antialiased;
+}
+
+/* Карточки и Paper в тёмной теме чуть светлее фона страницы */
+[data-mantine-color-scheme='dark'] .mantine-Card-root,
+[data-mantine-color-scheme='dark'] .mantine-Paper-root[data-with-border] {
+  background: var(--app-surface);
+  border-color: var(--app-border);
+}
+
+/* Цифры в таблицах и статистике - моноширинные по ширине, чтобы колонки не «прыгали» */
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+/* Таблица mantine-datatable: мягкий заголовок */
+.mantine-datatable thead th {
+  font-size: var(--mantine-font-size-xs);
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--mantine-color-dimmed);
+  font-weight: 600;
+}
+
+::selection {
+  background: var(--mantine-color-accent-1);
+  color: var(--mantine-color-accent-9);
+}
+
+/* Кликабельные карточки статистики: лёгкий подъём при наведении */
+.stat-card-clickable:hover {
+  transform: translateY(-2px);
+  box-shadow: var(--mantine-shadow-md);
+}

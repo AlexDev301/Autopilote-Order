@@ -1,0 +1,115 @@
+model Supplier {
+  id               Int                @id @default(autoincrement())
+  name             String?
+  // Сопоставление с CRM: ID значения поля «Постачальник» (postacalnik) в SalesDrive
+  crmId            Int?               @unique @map("crm_id")
+  // Подпись значения в CRM как есть, напр. "Фортуна (MLF) 3"
+  crmLabel         String?            @map("crm_label")
+  // Сопоставление с базой товаров: supplier_id товара в ответе базы (поставщик берётся оттуда, если база включена)
+  lookupSupplierId Int?               @unique @map("lookup_supplier_id")
+  // Короткий код поставщика, напр. "MLF"
+  code             String?
+  // Как отправляется заказ:
+  //   SUPPLIER_TTN - поставщик сам создаёт ТТН, сервис ждёт её после размещения;
+  //   OWN_TTN      - отправка по нашей ТТН из заявки CRM (её номер вводится при оформлении);
+  //   BOTH         - поставщик умеет оба варианта: есть ТТН в заявке - по нашей ТТН, нет - ТТН поставщика.
+  ttnMode          SupplierTtnMode    @default(SUPPLIER_TTN) @map("ttn_mode")
+  // Для OWN_TTN и BOTH (когда отправка по нашей ТТН): кроме номера поставщику нужен ещё PDF-файл ТТН
+  ttnFileRequired  Boolean            @default(false) @map("ttn_file_required")
+  siteUrl          String?            @map("site_url")
+  loginUrl         String?            @map("login_url")
+  // Данные авторизации в кабинете поставщика - зашифрованы (AES-256-GCM)
+  authLogin        String?            @map("auth_login")
+  authPassword     String?            @map("auth_password")
+  // Cookies сессии BAS (JSON-массив) - зашифрованы
+  cookies          String?
+  cookiesUpdatedAt DateTime?          @map("cookies_updated_at")
+  // Приставка артикула в нашей базе, которой нет у поставщика: «Jam331 (OD)» -> «Jam331». Можно несколько через запятую
+  skuSuffix        String?            @map("sku_suffix")
+  // Оплата поставщику: NONE - не платим при заказе, BALANCE - с баланса, REQUISITES - по реквизитам
+  paymentMode      String             @default("NONE") @map("payment_mode")
+  // Реквизиты / условия оплаты
+  paymentNote      String?            @map("payment_note")
+  // Баланс в кабинете поставщика: вести ли (показывается на странице поставщиков), последнее значение от BAS
+  trackBalance     Boolean            @default(false) @map("track_balance")
+  balance          Decimal?           @db.Decimal(14, 2)
+  balanceAt        DateTime?          @map("balance_at")
+  // Варианты комментария для поставщика (со {{источниками}}); при commentRotate чередуются по кругу вместо комментария шаблона
+  commentVariants  String[]           @default([]) @map("comment_variants")
+  commentRotate    Boolean            @default(false) @map("comment_rotate")
+  // Номер следующего варианта (растёт при выдаче задания)
+  commentCursor    Int                @default(0) @map("comment_cursor")
+  // Авто-пауза: после стольких ошибок оформления подряд задания поставщика не выдаются (null - правило выключено)
+  failStreakLimit  Int?               @map("fail_streak_limit")
+  failStreak       Int                @default(0) @map("fail_streak")
+  pausedAt         DateTime?          @map("paused_at")
+  pauseReason      String?            @map("pause_reason")
+  // Мониторинг у поставщика: как часто проверять статус (и сколько дней после размещения), как часто искать ТТН
+  statusCheckIntervalMin Int          @default(60) @map("status_check_interval_min")
+  statusCheckDays        Int          @default(14) @map("status_check_days")
+  ttnCheckIntervalMin    Int          @default(30) @map("ttn_check_interval_min")
+  // Сколько ждать ТТН поставщика, если её ищет шаблон «Ожидание ТТН» (без шаблона - TTN_TIMEOUT_MIN из .env)
+  ttnWaitHours           Int          @default(72) @map("ttn_wait_hours")
+  // API поставщика (адаптер в коде, src/modules/suppliers/api): ключ адаптера, напр. "opt-drop"; null - API нет
+  apiProvider            String?      @map("api_provider")
+  // Токен API - зашифрован (AES-256-GCM), наружу не отдаётся
+  apiToken               String?      @map("api_token")
+  // Проверять статус и ТТН через API (сервис сам, без исполнителя и шаблонов мониторинга)
+  apiMonitor             Boolean      @default(false) @map("api_monitor")
+  apiLastOkAt            DateTime?    @map("api_last_ok_at")
+  apiLastError           String?      @map("api_last_error")
+  apiLastErrorAt         DateTime?    @map("api_last_error_at")
+  statuses         SupplierStatus[]
+  supplierTemplate SupplierTemplate[]
+  orders           Order[]
+  products         Product[]
+
+  createdAt DateTime @default(now())
+  status    Boolean  @default(true)
+
+  @@map("supplies")
+}
+
+// Статус заказа на сайте поставщика (собирается мониторингом) и его сопоставление с нашим
+model SupplierStatus {
+  id          Int       @id @default(autoincrement())
+  supplierId  Int       @map("supplier_id")
+  supplier    Supplier  @relation(fields: [supplierId], references: [id], onDelete: Cascade)
+  // Название для людей (можно переименовать, напр. по-русски «Отменён»); на сопоставление не влияет
+  name        String
+  // Значение, как его отдаёт API или сайт: «canceled», «Скасовано» - по нему сопоставление
+  code        String
+  // Для сравнения: code без регистра и лишних пробелов
+  key         String
+  // Цвет в панели (red, orange, yellow, teal, blue, violet, gray); null - авто по отметкам отмена / конечный
+  color       String?
+  // Статус SalesDrive, который выставить в заявке при этом статусе
+  crmStatusId Int?      @map("crm_status_id")
+  // Поставщик отменил заказ: тикет, Telegram, пометка в панели; проверки прекращаются
+  isCancel    Boolean   @default(false) @map("is_cancel")
+  // Конечный статус (доставлен, получен): дальше не проверять
+  isFinal     Boolean   @default(false) @map("is_final")
+  seenCount   Int       @default(0) @map("seen_count")
+  lastSeenAt  DateTime? @map("last_seen_at")
+  createdAt   DateTime  @default(now()) @map("created_at")
+
+  @@unique([supplierId, key])
+  @@map("supplier_statuses")
+}
+
+// Какие варианты отправки принимает поставщик
+enum SupplierTtnMode {
+  SUPPLIER_TTN
+  OWN_TTN
+  BOTH
+
+  @@map("supplier_ttn_mode")
+}
+
+// Режим ТТН конкретного задания (всегда один вариант)
+enum TtnMode {
+  SUPPLIER_TTN
+  OWN_TTN
+
+  @@map("ttn_mode")
+}

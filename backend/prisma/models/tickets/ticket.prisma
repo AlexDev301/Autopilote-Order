@@ -1,0 +1,60 @@
+model Ticket {
+  id         Int            @id @default(autoincrement())
+  title      String
+  massage    String?
+  source     TicketSource
+  severity   TicketSeverity
+  status     TicketStatus   @default(OPEN)
+  createdAt  DateTime       @default(now()) @map("created_at")
+  resolvedAt DateTime?      @map("resolved_at")
+  // Ключ для дедупликации: пока есть открытый тикет с тем же ключом, новый не создаётся
+  dedupeKey  String?        @map("dedupe_key")
+  orderId    Int?           @map("order_id")
+  order      Order?         @relation(fields: [orderId], references: [id], onDelete: SetNull)
+
+  screenshot TicketScreenshot[]
+
+  @@index([severity, status])
+  @@index([dedupeKey, status])
+  // + частичный уникальный индекс tickets_dedupe_open (dedupe_key) WHERE status <> 'CLOSE' -
+  //   создаётся миграцией 20261213280000_tickets_dedupe_open (Prisma не описывает частичные индексы)
+  @@map("tickets")
+}
+
+enum TicketSource {
+  PANEL
+  BAS
+  BACKEND
+
+  @@map("ticket_source")
+}
+
+enum TicketSeverity {
+  LOW
+  MEDIUM
+  HIGH
+  CRITICAL
+}
+
+enum TicketStatus {
+  OPEN
+  CLOSE
+  PROCESSING
+
+  @@map("ticket_status")
+}
+
+model TicketScreenshot {
+  id           Int      @id @default(autoincrement())
+  originalName String
+  name         String
+  url          String
+  // Ключ в S3 (если файл загружен через сервис); url тогда отдаётся подписанной ссылкой
+  storageKey   String?
+  mimeType     String?
+  size         Int?
+  createdAt    DateTime @default(now())
+  // Table Links
+  ticketId     Int?
+  ticket       Ticket?  @relation(fields: [ticketId], references: [id], onDelete: Cascade)
+}

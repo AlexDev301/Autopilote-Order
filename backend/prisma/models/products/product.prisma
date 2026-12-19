@@ -1,0 +1,19 @@
+model Product {
+  id         Int         @id @default(autoincrement())
+  name       String
+  model      String?
+  article    String?
+  // ID товара в CRM (SalesDrive productId)
+  crmId      String?     @unique @map("crm_id")
+  // Поставщик товара (из поля «Постачальник» в CRM или назначен вручную)
+  supplierId Int?        @map("supplier_id")
+  supplier   Supplier?   @relation(fields: [supplierId], references: [id], onDelete: SetNull)
+  price      Decimal     @db.Decimal(10, 2)
+  isActive   Boolean     @default(true)
+  createdAt  DateTime    @default(now())
+  //links
+  orderItems OrderItem[]
+
+  @@index([supplierId])
+  @@map("products")
+}

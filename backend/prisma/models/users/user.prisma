@@ -1,0 +1,68 @@
+model User {
+  id               Int       @id @default(autoincrement())
+  email            String    @unique
+  username         String    @unique
+  password         String
+  role             UserRole  @default(OPERATOR)
+  isBanned         Boolean   @default(false) @map("is_banned")
+  // 2FA (TOTP). Секрет хранится зашифрованным (AES-256-GCM, ключ ENCRYPTION_KEY)
+  twoFactorEnabled Boolean   @default(false) @map("two_factor_enabled")
+  twoFactorSecret  String?   @map("two_factor_secret")
+  // Последний принятый шаг TOTP - защита от повторного использования кода
+  twoFactorLastCounter Int? @map("two_factor_last_counter")
+  lastLoginAt      DateTime? @map("last_login_at")
+  createdAt        DateTime  @default(now())
+  updatedAt        DateTime  @updatedAt
+
+  authLogs      AuthLog[]
+  refreshTokens RefreshToken[]
+  apiKeys       ApiKey[]
+  telegramLink  TelegramLink?
+  telegramCodes TelegramLinkCode[]
+
+  @@map("users")
+}
+
+enum UserRole {
+  ADMIN
+  OPERATOR
+
+  @@map("user_role")
+}
+
+model AuthLog {
+  id        Int      @id @default(autoincrement())
+  userId    Int?     @map("user_id")
+  user      User?    @relation(fields: [userId], references: [id], onDelete: SetNull)
+  success   Boolean
+  ip        String   @db.Inet
+  userAgent String?  @map("user_agent")
+  createdAt DateTime @default(now())
+
+  @@index([userId, createdAt])
+  @@index([ip, createdAt])
+  @@map("auth_log")
+}
+
+// Refresh-токены. Формат токена: <selector>.<secret>.
+// selector - открытый идентификатор для поиска, secret хранится только как bcrypt-хэш.
+// familyId объединяет цепочку ротаций - при повторном использовании
+// уже отозванного токена гасится вся семья (защита от кражи токена).
+model RefreshToken {
+  id         Int       @id @default(autoincrement())
+  userId     Int       @map("user_id")
+  user       User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  selector   String    @unique
+  tokenHash  String    @map("token_hash")
+  familyId   String    @map("family_id")
+  expiresAt  DateTime  @map("expires_at")
+  revokedAt  DateTime? @map("revoked_at")
+  replacedBy Int?      @map("replaced_by")
+  ip         String?
+  userAgent  String?   @map("user_agent")
+  createdAt  DateTime  @default(now()) @map("created_at")
+
+  @@index([userId])
+  @@index([familyId])
+  @@map("refresh_tokens")
+}

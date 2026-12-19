@@ -1,0 +1,322 @@
+// Order = «Задание» из ТЗ: заявка из CRM, которую нужно разместить у поставщика.
+model Order {
+  id              Int     @id @default(autoincrement())
+  // ID заявки в CRM (SalesDrive)
+  originalId      String  @unique @map("original_id")
+  supplierOrderId String? @map("supplier_order_id")
+
+  deliveryNumber String?     @map("delivery_number")
+  status         OrderStatus @default(PENDING)
+
+  // --- Состояние задания в сервисе ---
+  taskStatus TaskStatus @default(NEW) @map("task_status")
+  attempts   Int        @default(0)
+  errorMessage String?  @map("error_message")
+  // Причина ошибки (для статуса в CRM и аналитики)
+  failReason FailReason? @map("fail_reason")
+  /// Неизвестно, оформлен ли заказ у поставщика: возврат в очередь - только после подтверждения «заказа нет»
+  placementUncertain Boolean @default(false) @map("placement_uncertain")
+  // Последний статус автозаказа, отправленный в CRM (код, см. crm-task-status.ts)
+  crmTaskStatus String? @map("crm_task_status")
+  // Отказ покупателя (мониторинг отказов)
+  refusedAt     DateTime?     @map("refused_at")
+  refusalStage  RefusalStage? @map("refusal_stage")
+  rejectionReasonId Int?      @map("rejection_reason_id")
+  // Кто взял задание в работу (prefix API-ключа BAS) и когда
+  lockedBy   String?    @map("locked_by")
+  lockedAt   DateTime?  @map("locked_at")
+  // Токен выдачи задания: генерируется в claim, BAS передаёт его во всех отчётах (X-Claim-Token).
+  // Только тот поток BAS, что взял задание, может его закрыть.
+  claimToken String?    @map("claim_token")
+  // Кто снял задание: CRM (сняли «Автозамовлення»), USER (панель/бот), REFUSAL (отказ покупателя)
+  canceledBy String?    @map("canceled_by")
+  // Поставщика назначили вручную (панель/бот) - синхронизация его не меняет
+  supplierManual Boolean @default(false) @map("supplier_manual")
+  // Проблема с данными заявки (дробное количество, нет цены) - задание не выдаётся BAS
+  dataIssue  String?    @map("data_issue")
+  placedAt   DateTime?  @map("placed_at")
+  // Дедлайн ожидания ТТН от поставщика (по умолчанию +30 мин после размещения)
+  ttnDeadline DateTime? @map("ttn_deadline")
+  // С какого момента снова ждём ТТН («Снова ждать ТТН»); null - с момента оформления
+  ttnWaitFrom DateTime? @map("ttn_wait_from")
+  // Вариант комментария поставщика (индекс в supplier.commentVariants), закреплён при первой выдаче
+  commentVariant Int?   @map("comment_variant")
+  // Мониторинг у поставщика: последний прочитанный статус, отмена поставщиком, расписание проверок
+  supplierStatus     String?   @map("supplier_status")
+  // Ключ статуса у поставщика (supplier_statuses.key); supplierStatus - его название для показа
+  supplierStatusCode String?   @map("supplier_status_code")
+  // Номер заказа у поставщика, уже записанный в колонку CRM (SALESDRIVE_FIELD_SUPPLIER_ORDER)
+  crmSupplierOrderId String?   @map("crm_supplier_order_id")
+  supplierStatusAt   DateTime? @map("supplier_status_at")
+  supplierCanceledAt DateTime? @map("supplier_canceled_at")
+  statusMonitorDone  Boolean   @default(false) @map("status_monitor_done")
+  nextStatusCheckAt  DateTime? @map("next_status_check_at")
+  nextTtnCheckAt     DateTime? @map("next_ttn_check_at")
+  // Проверка, выданная исполнителю (отдельно от claimToken оформления)
+  checkKind     TemplateKind? @map("check_kind")
+  checkToken    String?       @map("check_token")
+  checkLockedAt DateTime?     @map("check_locked_at")
+  checkLockedBy String?       @map("check_locked_by")
+  // Файл ТТН (PDF на S3), не обязательное поле
+  ttnFileUrl String?    @map("ttn_file_url")
+  // Ключ файла ТТН в S3 (если загружен через сервис)
+  ttnFileKey String?    @map("ttn_file_key")
+  // Режим ТТН задания - копируется из поставщика при назначении (можно поменять для отдельного задания)
+  ttnMode         TtnMode?  @map("ttn_mode")
+  // Поле CRM supplierTTN: в заявке выбрано «ТТН создаёт поставщик». Учитывается, если поставщик принимает оба варианта (BOTH)
+  crmSupplierTtn  Boolean   @default(false) @map("crm_supplier_ttn")
+  ttnFileRequired Boolean   @default(false) @map("ttn_file_required")
+  // Автоскачивание PDF ТТН из SalesDrive
+  ttnPdfAttempts  Int       @default(0) @map("ttn_pdf_attempts")
+  ttnPdfNextAt    DateTime? @map("ttn_pdf_next_at")
+  ttnPdfLastError String?   @map("ttn_pdf_last_error")
+  // --- Проверка по базе товаров и остаткам нашего склада (PRODUCT_LOOKUP_*) ---
+  // Пока проверка включена и stockCheckedAt пуст - задание не выдаётся BAS
+  stockCheckedAt     DateTime?          @map("stock_checked_at")
+  stockCheckAttempts Int                @default(0) @map("stock_check_attempts")
+  stockCheckNextAt   DateTime?          @map("stock_check_next_at")
+  stockCheckError    String?            @map("stock_check_error")
+  // Откуда отправка: SUPPLIER - через BAS у поставщика, OWN_STOCK - со своего склада (решение оператора)
+  fulfillment        FulfillmentSource? @map("fulfillment")
+  decidedBy          String?            @map("decided_by")
+  decidedAt          DateTime?          @map("decided_at")
+  // Почему задание ждёт решения оператора (AWAITING_DECISION): OWN_STOCK - товар на нашем складе, BUYER_RISK - покупатель в BlackBox
+  decisionReasons    String[]           @default([]) @map("decision_reasons")
+  // --- Обзвон покупателей (нет товара / другая цена / вручную) ---
+  // OUT_OF_STOCK | NO_STOCK | PRICE_CHANGED | MANUAL
+  callReason         String?            @map("call_reason")
+  // TO_CALL | NO_ANSWER | WAIT | INFORMED | CANCELED | DONE
+  callStatus         String?            @map("call_status")
+  callNote           String?            @map("call_note")
+  callMarkedAt       DateTime?          @map("call_marked_at")
+  callUpdatedAt      DateTime?          @map("call_updated_at")
+  callUpdatedBy      String?            @map("call_updated_by")
+  // Исход после отправки: DELIVERED - покупатель забрал, RETURNED - возврат / не забрал (по статусу заявки в CRM)
+  outcome            String?
+  outcomeAt          DateTime?          @map("outcome_at")
+  // Значения от BAS (READ / COUNT с report=true): {"cartCount": 5}
+  basVars            Json?              @map("bas_vars")
+  // Шаг, который BAS выполняет сейчас (heartbeat)
+  basStep            String?            @map("bas_step")
+  basStepAt          DateTime?          @map("bas_step_at")
+  // Списано с баланса у поставщика за этот заказ и баланс после (от BAS)
+  supplierCharged    Decimal?           @map("supplier_charged") @db.Decimal(12, 2)
+  supplierBalance    Decimal?           @map("supplier_balance") @db.Decimal(14, 2)
+  // Скриншоты BAS по заданию
+  files              StoredFile[]
+  blackboxReports    BlackboxReport[]
+  // --- Проверка покупателя в BlackBox (BLACKBOX_*) ---
+  // Пока проверка включена и buyerCheckedAt пуст - задание не выдаётся BAS
+  buyerCheckedAt     DateTime?          @map("buyer_checked_at")
+  buyerCheckAttempts Int                @default(0) @map("buyer_check_attempts")
+  buyerCheckNextAt   DateTime?          @map("buyer_check_next_at")
+  buyerCheckError    String?            @map("buyer_check_error")
+  // CLEAN - не найден, FLAGGED - есть в чёрном списке, SKIPPED - проверка пропущена
+  buyerRisk          String?            @map("buyer_risk")
+  // Отчёт BlackBox (ФИО, невыкупы) - зашифрован
+  buyerReport        String?            @map("buyer_report")
+
+  // --- Данные из CRM ---
+  crmStatusId          Int?      @map("crm_status_id")
+  autoOrder            Boolean   @default(false) @map("auto_order")
+  setupTransportNumber Boolean   @default(false) @map("setup_transport_number")
+  // ПДн - зашифрованы (AES-256-GCM)
+  recipientName        String?   @map("recipient_name")
+  recipientPhone       String?   @map("recipient_phone")
+  recipientPhoneHash   String?   @map("recipient_phone_hash")
+  deliveryCity         String?   @map("delivery_city")
+  deliveryAddress      String?   @map("delivery_address") // зашифровано
+  deliveryBranch       String?   @map("delivery_branch")
+  // Вид доставки: BRANCH - отделение, DOORS - адресная (курьер), POSTOMAT - почтомат; null - не понятно
+  deliveryKind       String?   @map("delivery_kind")
+  // Части адреса (адресная доставка) - зашифрованы
+  deliveryStreet     String?   @map("delivery_street")
+  deliveryHouse      String?   @map("delivery_house")
+  deliveryFlat       String?   @map("delivery_flat")
+  // Коды Новой почты из SalesDrive (cityRef, branchRef); название отделения - по branchRef из справочника НП (np_warehouses)
+  deliveryCityRef    String?   @map("delivery_city_ref")
+  deliveryBranchRef  String?   @map("delivery_branch_ref")
+  // Почтовый индекс (Укрпочта и др.)
+  deliveryPostIndex  String?   @map("delivery_post_index")
+  deliveryProvider     String?   @map("delivery_provider")
+  paymentAmount        Decimal?  @map("payment_amount") @db.Decimal(12, 2)
+  prepaymentAmount     Decimal?  @map("prepayment_amount") @db.Decimal(12, 2)
+  comment              String? // зашифровано
+  /// Комментарий для поставщика из CRM (зашифрован): заполнен - вместо варианта по кругу и комментария шаблона
+  supplierComment      String? @map("supplier_comment")
+  crmOrderTime         DateTime? @map("crm_order_time")
+  crmUpdatedAt         DateTime? @map("crm_updated_at")
+  // Исходный JSON заявки из CRM - зашифрован целиком (содержит ПДн)
+  crmPayload           String?   @map("crm_payload")
+  syncedAt             DateTime? @map("synced_at")
+
+  createdAt DateTime @default(now()) @map("created_at")
+  updatedAt DateTime @default(now()) @updatedAt @map("updated_at")
+
+  // links
+  paymentMethodId  Int?            @map("payment_method_id")
+  paymentMethod    PaymentMethod?  @relation(fields: [paymentMethodId], references: [id], onDelete: Restrict)
+  deliveryMethodId Int?            @map("delivery_company_id")
+  deliveryMethod   DeliveryMethod? @relation(fields: [deliveryMethodId], references: [id], onDelete: Restrict)
+  customerId       Int             @map("customer_id")
+  customer         Customer        @relation(fields: [customerId], references: [id], onDelete: Restrict)
+  supplierId       Int?            @map("supplier_id")
+  supplier         Supplier?       @relation(fields: [supplierId], references: [id], onDelete: SetNull)
+  items            OrderItem[]
+  tickets          Ticket[]
+  crmOutbox        CrmOutbox[]
+
+  @@index([customerId])
+  @@index([taskStatus, autoOrder])
+  @@index([supplierId])
+  @@index([recipientPhoneHash])
+  @@index([ttnPdfNextAt])
+  @@index([taskStatus, stockCheckedAt, stockCheckNextAt], map: "orders_stock_check_idx")
+  @@index([taskStatus, buyerCheckedAt, buyerCheckNextAt], map: "orders_buyer_check_idx")
+  @@index([callStatus, callMarkedAt], map: "orders_call_idx")
+  @@index([createdAt], map: "orders_created_at_idx")
+  @@index([taskStatus, nextStatusCheckAt, nextTtnCheckAt], map: "orders_check_idx")
+  @@index([outcome, outcomeAt], map: "orders_outcome_idx")
+  @@map("orders")
+}
+
+model OrderItem {
+  id       Int     @id @default(autoincrement())
+  quantity Int     @default(1)
+  // Цена за 1 шт. из заявки CRM (без скидки)
+  price    Decimal @db.Decimal(10, 2)
+  // Скидка на позицию из CRM в деньгах (отрицательная - наценка) и сумма позиции со скидкой,
+  // как в колонке «Сумма со скидкой» SalesDrive: цена × количество − скидка. null - заявка синхронизирована до учёта скидок
+  discount  Decimal? @db.Decimal(12, 2)
+  lineTotal Decimal? @map("line_total") @db.Decimal(12, 2)
+  // Снимок названия/артикула/варианта на момент заказа (цвет, размер, комплектация)
+  name     String?
+  sku      String?
+  variant  String?
+  // Товар, на который НЕ нужно ставить ТТН (исключение из CRM)
+  skipTtn  Boolean @default(false) @map("skip_ttn")
+  // Проблема с товаром у поставщика: OUT_OF_STOCK / NOT_FOUND / PRICE_CHANGED
+  supplierIssue String?  @map("supplier_issue")
+  supplierPrice Decimal? @map("supplier_price") @db.Decimal(10, 2)
+  // --- База товаров (плагин OpenCart product_lookup_api): поиск по артикулу из CRM (точное совпадение sku или model) ---
+  // FOUND | NOT_FOUND | AMBIGUOUS (несколько товаров - артикул не меняем, кандидаты в baseCandidates)
+  baseStatus     String?   @map("base_status")
+  baseProductId  Int?      @map("base_product_id")
+  // Верный артикул из базы: в CRM в артикуле бывает модель, по которой у поставщика товар не найти
+  baseSku        String?   @map("base_sku")
+  baseModel      String?   @map("base_model")
+  baseName       String?   @map("base_name")
+  // Остаток на нашем складе: > 0 - задание ждёт решения оператора (AWAITING_DECISION)
+  ownStockQty    Int?      @map("own_stock_qty")
+  // Наличие у поставщика по базе товаров (PRODUCT_LOOKUP_SUPPLIER_FIELD) - для информации, на решение не влияет
+  supplierStockQty Int? @map("supplier_stock_qty")
+  // supplier_id товара из базы (до сопоставления с поставщиком: supplies.lookup_supplier_id)
+  baseSupplierId Int?      @map("base_supplier_id")
+  baseCandidates Json?     @map("base_candidates")
+  baseCheckedAt  DateTime? @map("base_checked_at")
+
+  orderId   Int     @map("order_id")
+  order     Order   @relation(fields: [orderId], references: [id], onDelete: Cascade)
+  productId Int     @map("product_id")
+  product   Product @relation(fields: [productId], references: [id], onDelete: Restrict)
+
+  // Один товар может быть в заказе несколько раз с разными вариантами,
+  // поэтому уникальность (orderId, productId) снята.
+  @@index([orderId])
+  @@map("order_items")
+}
+
+enum OrderStatus {
+  PENDING
+  CONFIRMED
+  DELIVERING
+  DELIVERED
+  RETURNING
+  RETURNED
+  CANCELED
+
+  @@map("order_status")
+}
+
+// На каком этапе покупатель отказался
+enum RefusalStage {
+  BEFORE_SUPPLIER  // задание ещё не отправлено поставщику
+  DURING_PLACEMENT // BAS оформляет заказ прямо сейчас
+  AFTER_SUPPLIER   // заказ уже размещён у поставщика
+  AFTER_TTN        // уже есть ТТН (и/или она поставлена на маркетплейс)
+
+  @@map("refusal_stage")
+}
+
+enum FailReason {
+  OUT_OF_STOCK       // нет товара у поставщика
+  PRICE_CHANGED      // цена у поставщика отличается
+  AUTH_FAILED        // не удалось войти в кабинет поставщика
+  SITE_CHANGED       // изменился сайт поставщика (селектор не найден)
+  TTN_TIMEOUT        // поставщик не дал ТТН за отведённое время
+  MARKETPLACE_FAILED // не удалось поставить ТТН на маркетплейс
+  NO_RESPONSE        // BAS взял задание и не ответил
+  CART_MISMATCH      // корзина у поставщика не совпала с заказом - BAS не оформил
+  OTHER
+
+  @@map("fail_reason")
+}
+
+// Жизненный цикл задания на авторазмещение
+enum TaskStatus {
+  NEW          // получено из CRM, ждёт BAS
+  PROCESSING   // BAS взял в работу
+  WAITING_TTN  // размещено у поставщика, ждём ТТН
+  TTN_RECEIVED // ТТН получена (и, если нужно, ждёт установки на маркетплейс)
+  COMPLETED    // всё сделано
+  FAILED       // ошибка (см. errorMessage + тикет)
+  CANCELED     // снято (autoOrder выключили в CRM и т.п.)
+  AWAITING_DECISION // товар есть на нашем складе - оператор решает, откуда отправка
+  OWN_STOCK    // отправка со своего склада: BAS задание не получает, ТТН ставит оператор
+
+  @@map("task_status")
+}
+
+// Откуда отправляется заказ
+enum FulfillmentSource {
+  SUPPLIER  // у поставщика через BAS
+  OWN_STOCK // со своего склада
+
+  @@map("fulfillment_source")
+}
+
+// Кэш ответов BlackBox по телефону (запросы к BlackBox ограничены)
+model BuyerCheck {
+  id        Int      @id @default(autoincrement())
+  // Слепой индекс телефона (HMAC) - сам телефон не хранится
+  phoneHash String   @unique @map("phone_hash")
+  found     Boolean
+  tracks    Int      @default(0)
+  totalCost Decimal? @map("total_cost") @db.Decimal(12, 2)
+  // Зашифрованный отчёт (ПДн)
+  report    String?
+  checkedAt DateTime @default(now()) @map("checked_at")
+
+  @@map("buyer_checks")
+}
+
+// Отзывы о покупателях, отправленные нами в BlackBox (API v2, method=add)
+model BlackboxReport {
+  id        Int      @id @default(autoincrement())
+  orderId   Int?     @map("order_id")
+  order     Order?   @relation(fields: [orderId], references: [id], onDelete: SetNull)
+  ttn       String   @unique
+  // Слепой индекс телефона; сам телефон - в зашифрованном payload
+  phoneHash String   @map("phone_hash")
+  // 1 - Нова пошта, 4 - Delivery
+  typeTrack Int      @map("type_track")
+  cost      Decimal? @db.Decimal(12, 2)
+  // Отправленные поля (ФИО, телефон, комментарий...) - зашифрованы
+  payload   String
+  requestId String?  @map("request_id")
+  createdBy String   @map("created_by")
+  createdAt DateTime @default(now()) @map("created_at")
+
+  @@index([orderId])
+  @@map("blackbox_reports")
+}

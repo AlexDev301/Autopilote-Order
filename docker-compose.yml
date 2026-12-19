@@ -1,0 +1,194 @@
+# Сервис автозаказа для Coolify (или любого Docker Compose 2.25+).
+#
+# Состав: postgres (база), backend (API, синхронизация с CRM, Telegram-бот, фоновые проверки), panel (панель + прокси /api/).
+# Домен назначается только сервису panel (в Coolify: panel -> Domains, например https://auto.example.com).
+# backend наружу не открыт: панель передаёт ему /api/ внутри сети Docker.
+#
+# Переменные: Coolify показывает все ${...} в Environment Variables. Обязательны JWT_ACCESS_SECRET и ENCRYPTION_KEY,
+# остальные - по .env.example (пустое значение = значение по умолчанию сервиса).
+# Пароль базы (SERVICE_PASSWORD_POSTGRES) и адрес панели (SERVICE_URL_PANEL) Coolify создаёт сам.
+#
+# Миграции БД применяются при каждом старте backend (только новые). Отключить: RUN_MIGRATIONS=false.
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: autoorder
+      POSTGRES_PASSWORD: ${SERVICE_PASSWORD_POSTGRES}
+      POSTGRES_DB: autoorder
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ['CMD-SHELL', 'pg_isready -U autoorder -d autoorder']
+      interval: 10s
+      timeout: 5s
+      retries: 10
+
+  backend:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    restart: unless-stopped
+    # Только внутри сети Docker (панель передаёт сюда /api/), домен не нужен
+    expose:
+      - '3000'
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      # Применять миграции БД при старте (true / false)
+      RUN_MIGRATIONS: '${RUN_MIGRATIONS:-true}'
+      NODE_ENV: 'production'
+      PORT: '3000'
+      DATABASE_URL: 'postgresql://autoorder:${SERVICE_PASSWORD_POSTGRES}@postgres:5432/autoorder'
+      TRUST_PROXY: '${TRUST_PROXY:-uniquelocal}'
+      BOOTSTRAP_TOKEN: '${BOOTSTRAP_TOKEN:-}'
+      AUTH_RATE_LIMIT_PER_MIN: '${AUTH_RATE_LIMIT_PER_MIN:-}'
+      CORS_ORIGIN: '${SERVICE_URL_PANEL}'
+      # ----- Auth -----
+      JWT_ACCESS_SECRET:
+        '${JWT_ACCESS_SECRET:?Сгенерируйте: openssl rand -hex 32}'
+      JWT_ACCESS_TTL: '${JWT_ACCESS_TTL:-}'
+      JWT_REFRESH_TTL_DAYS: '${JWT_REFRESH_TTL_DAYS:-}'
+      JWT_ISSUER: '${JWT_ISSUER:-}'
+      ENCRYPTION_KEY:
+        '${ENCRYPTION_KEY:?64 hex-символа: openssl rand -hex 32. При переносе
+        базы - ТОТ ЖЕ ключ, что был}'
+      BCRYPT_ROUNDS: '${BCRYPT_ROUNDS:-}'
+      BCRYPT_TOKEN_ROUNDS: '${BCRYPT_TOKEN_ROUNDS:-}'
+      COOKIE_SECURE: '${COOKIE_SECURE:-}'
+      LOGIN_MAX_FAILS: '${LOGIN_MAX_FAILS:-}'
+      LOGIN_FAIL_WINDOW_MIN: '${LOGIN_FAIL_WINDOW_MIN:-}'
+      # ----- SalesDrive CRM -----
+      SALESDRIVE_URL: '${SALESDRIVE_URL:-}'
+      SALESDRIVE_API_KEY: '${SALESDRIVE_API_KEY:-}'
+      CRM_POLLER_ENABLED: '${CRM_POLLER_ENABLED:-}'
+      SALESDRIVE_POLL_INTERVAL_SEC: '${SALESDRIVE_POLL_INTERVAL_SEC:-}'
+      SALESDRIVE_FIELD_AUTO_ORDER: '${SALESDRIVE_FIELD_AUTO_ORDER:-}'
+      SALESDRIVE_FIELD_SETUP_TTN: '${SALESDRIVE_FIELD_SETUP_TTN:-}'
+      SALESDRIVE_FIELD_SUPPLIER_TTN: '${SALESDRIVE_FIELD_SUPPLIER_TTN:-}'
+      SALESDRIVE_FIELD_TASK_ID: '${SALESDRIVE_FIELD_TASK_ID:-}'
+      SALESDRIVE_FIELD_TASK_STATUS: '${SALESDRIVE_FIELD_TASK_STATUS:-}'
+      SALESDRIVE_FIELD_TASK_ERROR: '${SALESDRIVE_FIELD_TASK_ERROR:-}'
+      SALESDRIVE_FIELD_SUPPLIER_ORDER: '${SALESDRIVE_FIELD_SUPPLIER_ORDER:-}'
+      SALESDRIVE_FIELD_SUPPLIER_COMMENT: '${SALESDRIVE_FIELD_SUPPLIER_COMMENT:-}'
+      # ----- Запись в SalesDrive -----
+      SALESDRIVE_WRITEBACK_ENABLED: '${SALESDRIVE_WRITEBACK_ENABLED:-}'
+      SALESDRIVE_UPDATE_MODE: '${SALESDRIVE_UPDATE_MODE:-}'
+      SALESDRIVE_PUSH_TTN: '${SALESDRIVE_PUSH_TTN:-}'
+      SALESDRIVE_STATUS_ON_PLACED: '${SALESDRIVE_STATUS_ON_PLACED:-}'
+      SALESDRIVE_STATUS_ON_TTN: '${SALESDRIVE_STATUS_ON_TTN:-}'
+      SALESDRIVE_STATUS_ON_FAILED: '${SALESDRIVE_STATUS_ON_FAILED:-}'
+      SALESDRIVE_WRITER_INTERVAL_SEC: '${SALESDRIVE_WRITER_INTERVAL_SEC:-}'
+      # ----- PDF ТТН из SalesDrive -----
+      SALESDRIVE_TTN_PDF_ENABLED: '${SALESDRIVE_TTN_PDF_ENABLED:-}'
+      SALESDRIVE_TTN_PDF_URL: '${SALESDRIVE_TTN_PDF_URL:-}'
+      SALESDRIVE_TTN_PDF_SEND_API_KEY: '${SALESDRIVE_TTN_PDF_SEND_API_KEY:-}'
+      SALESDRIVE_TTN_PDF_MAX_ATTEMPTS: '${SALESDRIVE_TTN_PDF_MAX_ATTEMPTS:-}'
+      # ----- Справочник Новой почты -----
+      NOVAPOSHTA_LOOKUP_ENABLED: '${NOVAPOSHTA_LOOKUP_ENABLED:-}'
+      NOVAPOSHTA_API_KEY: '${NOVAPOSHTA_API_KEY:-}'
+      NOVAPOSHTA_SYNC_INTERVAL_HOURS: '${NOVAPOSHTA_SYNC_INTERVAL_HOURS:-}'
+      NOVAPOSHTA_PAGE_DELAY_MS: '${NOVAPOSHTA_PAGE_DELAY_MS:-}'
+      SALESDRIVE_WRITE_MAX_ATTEMPTS: '${SALESDRIVE_WRITE_MAX_ATTEMPTS:-}'
+      SALESDRIVE_FILTER_AUTO_ORDER: '${SALESDRIVE_FILTER_AUTO_ORDER:-}'
+      SALESDRIVE_TIMEZONE: '${SALESDRIVE_TIMEZONE:-}'
+      SALESDRIVE_INITIAL_LOOKBACK_HOURS: '${SALESDRIVE_INITIAL_LOOKBACK_HOURS:-}'
+      SALESDRIVE_LIMIT_PER_MIN: '${SALESDRIVE_LIMIT_PER_MIN:-}'
+      SALESDRIVE_LIMIT_PER_HOUR: '${SALESDRIVE_LIMIT_PER_HOUR:-}'
+      SALESDRIVE_LIMIT_PER_DAY: '${SALESDRIVE_LIMIT_PER_DAY:-}'
+      SALESDRIVE_MANUAL_RESERVE: '${SALESDRIVE_MANUAL_RESERVE:-}'
+      MANUAL_ACTION_MIN_INTERVAL_SEC: '${MANUAL_ACTION_MIN_INTERVAL_SEC:-}'
+      SALESDRIVE_PAGE_LIMIT: '${SALESDRIVE_PAGE_LIMIT:-}'
+      SALESDRIVE_MAX_PAGES_PER_RUN: '${SALESDRIVE_MAX_PAGES_PER_RUN:-}'
+      SALESDRIVE_TIMEOUT_MS: '${SALESDRIVE_TIMEOUT_MS:-}'
+      # ----- S3 -----
+      S3_ENDPOINT: '${S3_ENDPOINT:-}'
+      S3_REGION: '${S3_REGION:-}'
+      S3_BUCKET: '${S3_BUCKET:-}'
+      S3_ACCESS_KEY_ID: '${S3_ACCESS_KEY_ID:-}'
+      S3_SECRET_ACCESS_KEY: '${S3_SECRET_ACCESS_KEY:-}'
+      S3_FORCE_PATH_STYLE: '${S3_FORCE_PATH_STYLE:-}'
+      S3_PUBLIC_URL: '${S3_PUBLIC_URL:-}'
+      S3_KEY_PREFIX: '${S3_KEY_PREFIX:-}'
+      S3_PRESIGN_TTL_SEC: '${S3_PRESIGN_TTL_SEC:-}'
+      S3_SERVER_SIDE_ENCRYPTION: '${S3_SERVER_SIDE_ENCRYPTION:-}'
+      UPLOAD_MAX_MB: '${UPLOAD_MAX_MB:-}'
+      # ----- Telegram-бот -----
+      TELEGRAM_BOT_TOKEN: '${TELEGRAM_BOT_TOKEN:-}'
+      TELEGRAM_ADMIN_IDS: '${TELEGRAM_ADMIN_IDS:-}'
+      TELEGRAM_MODE: '${TELEGRAM_MODE:-}'
+      TELEGRAM_WEBHOOK_URL: '${TELEGRAM_WEBHOOK_URL:-}'
+      TELEGRAM_WEBHOOK_SECRET: '${TELEGRAM_WEBHOOK_SECRET:-}'
+      # ----- Задания -----
+      TTN_TIMEOUT_MIN: '${TTN_TIMEOUT_MIN:-}'
+      TASK_LOCK_TIMEOUT_MIN: '${TASK_LOCK_TIMEOUT_MIN:-}'
+      TASK_MAX_ATTEMPTS: '${TASK_MAX_ATTEMPTS:-}'
+      CLAIM_TOKEN_REQUIRED: '${CLAIM_TOKEN_REQUIRED:-}'
+      STALE_LOCK_REQUEUE: '${STALE_LOCK_REQUEUE:-}'
+      # ----- База товаров (плагин OpenCart product_lookup_api) и остатки нашего склада -----
+      PRODUCT_LOOKUP_URL: '${PRODUCT_LOOKUP_URL:-}'
+      PRODUCT_LOOKUP_TOKEN: '${PRODUCT_LOOKUP_TOKEN:-}'
+      PRODUCT_LOOKUP_BY: '${PRODUCT_LOOKUP_BY:-}'
+      PRODUCT_LOOKUP_STOCK_FIELD: '${PRODUCT_LOOKUP_STOCK_FIELD:-}'
+      PRODUCT_LOOKUP_SUPPLIER_FIELD: '${PRODUCT_LOOKUP_SUPPLIER_FIELD:-}'
+      PRODUCT_LOOKUP_SUPPLIER_ID_FIELD: '${PRODUCT_LOOKUP_SUPPLIER_ID_FIELD:-}'
+      PRODUCT_LOOKUP_STOCK_RULE: '${PRODUCT_LOOKUP_STOCK_RULE:-}'
+      PRODUCT_LOOKUP_BATCH: '${PRODUCT_LOOKUP_BATCH:-}'
+      PRODUCT_LOOKUP_TIMEOUT_MS: '${PRODUCT_LOOKUP_TIMEOUT_MS:-}'
+      PRODUCT_LOOKUP_INTERVAL_SEC: '${PRODUCT_LOOKUP_INTERVAL_SEC:-}'
+      PRODUCT_LOOKUP_ALERT_AFTER: '${PRODUCT_LOOKUP_ALERT_AFTER:-}'
+      # ----- BlackBox (blackbox.net.ua) - чёрный список покупателей, которые не забрали наложенный платёж -----
+      BLACKBOX_API_KEY: '${BLACKBOX_API_KEY:-}'
+      BLACKBOX_URL: '${BLACKBOX_URL:-}'
+      BLACKBOX_URL_V2: '${BLACKBOX_URL_V2:-}'
+      BLACKBOX_ACTION: '${BLACKBOX_ACTION:-}'
+      BLACKBOX_MIN_TRACKS: '${BLACKBOX_MIN_TRACKS:-}'
+      BLACKBOX_CHECK: '${BLACKBOX_CHECK:-}'
+      BLACKBOX_CACHE_HOURS: '${BLACKBOX_CACHE_HOURS:-}'
+      BLACKBOX_TIMEOUT_MS: '${BLACKBOX_TIMEOUT_MS:-}'
+      BLACKBOX_INTERVAL_SEC: '${BLACKBOX_INTERVAL_SEC:-}'
+      BLACKBOX_LOW_QUERIES: '${BLACKBOX_LOW_QUERIES:-}'
+      BLACKBOX_ALERT_AFTER: '${BLACKBOX_ALERT_AFTER:-}'
+      # ----- ИИ-помощник для шаблонов (панель → шаблон поставщика → «ИИ-помощник») -----
+      AI_PROVIDER: '${AI_PROVIDER:-}'
+      AI_API_KEY: '${AI_API_KEY:-}'
+      AI_MODEL: '${AI_MODEL:-}'
+      AI_BASE_URL: '${AI_BASE_URL:-}'
+      AI_MAX_TOKENS: '${AI_MAX_TOKENS:-}'
+      AI_TIMEOUT_MS: '${AI_TIMEOUT_MS:-}'
+      AI_MAX_HTML_CHARS: '${AI_MAX_HTML_CHARS:-}'
+      AI_RATE_PER_HOUR: '${AI_RATE_PER_HOUR:-}'
+    healthcheck:
+      test:
+        [
+          'CMD',
+          'node',
+          '-e',
+          "fetch('http://127.0.0.1:3000/api/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"
+        ]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 90s
+
+  panel:
+    build:
+      context: ./frontend
+      dockerfile: Dockerfile
+    restart: unless-stopped
+    # nginx панели слушает 80 - его указывают в Coolify как Internal port домена
+    expose:
+      - '80'
+    depends_on:
+      - backend
+    environment:
+      # Coolify: домен панели (порт 80 контейнера). Задайте свой домен в настройках сервиса panel
+      - SERVICE_URL_PANEL_80
+      # Куда nginx передаёт /api/
+      - BACKEND_URL=http://backend:3000
+
+volumes:
+  postgres-data:

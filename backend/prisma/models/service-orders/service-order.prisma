@@ -1,0 +1,45 @@
+// Сервисная заявка: по расписанию создаёт заявку в CRM с указанным статусом и товарами (по артикулу)
+model ServiceOrderTask {
+  id           Int               @id @default(autoincrement())
+  name         String
+  enabled      Boolean           @default(true)
+  // ID статуса заявки в SalesDrive
+  statusId     Int               @map("status_id")
+  // [{ sku, quantity, price? }]
+  items        Json
+  // ONCE | DAILY
+  scheduleType String            @map("schedule_type")
+  runAt        DateTime?         @map("run_at")
+  // "HH:mm" в часовом поясе SALESDRIVE_TIMEZONE
+  time         String?
+  // 1-7 (пн-вс); пусто - каждый день
+  weekdays     Int[]             @default([])
+  nextRunAt    DateTime?         @map("next_run_at")
+  lastRunAt    DateTime?         @map("last_run_at")
+  lastOk       Boolean?          @map("last_ok")
+  lastError    String?           @map("last_error")
+  lastCrmId    String?           @map("last_crm_id")
+  runsCount    Int               @default(0) @map("runs_count")
+  createdById  Int?              @map("created_by_id")
+  createdAt    DateTime          @default(now()) @map("created_at")
+  updatedAt    DateTime          @default(now()) @updatedAt @map("updated_at")
+  runs         ServiceOrderRun[]
+
+  @@index([enabled, nextRunAt], map: "service_order_tasks_due_idx")
+  @@map("service_order_tasks")
+}
+
+model ServiceOrderRun {
+  id         Int              @id @default(autoincrement())
+  taskId     Int              @map("task_id")
+  task       ServiceOrderTask @relation(fields: [taskId], references: [id], onDelete: Cascade)
+  createdAt  DateTime         @default(now()) @map("created_at")
+  manual     Boolean          @default(false)
+  ok         Boolean
+  crmOrderId String?          @map("crm_order_id")
+  error      String?
+  items      Json?
+
+  @@index([taskId, createdAt], map: "service_order_runs_task_idx")
+  @@map("service_order_runs")
+}

@@ -1,0 +1,13 @@
+// Персональные данные покупателя хранятся зашифрованными (AES-256-GCM, ENCRYPTION_KEY).
+model Customer {
+  id         Int      @id @default(autoincrement())
+  first_name String   // зашифровано
+  last_name  String?  // зашифровано
+  phone      String?  // зашифровано
+  // Слепой индекс телефона (HMAC-SHA256) - для поиска и дедупликации без расшифровки
+  phoneHash  String?  @unique @map("phone_hash")
+  createdAt  DateTime @default(now())
+  orders     Order[]
+
+  @@map("customers")
+}

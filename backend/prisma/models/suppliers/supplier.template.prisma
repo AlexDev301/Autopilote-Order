@@ -1,0 +1,175 @@
+// Шаблон заполнения сайта поставщика (конструктор селекторов).
+// У поставщика может быть несколько шаблонов - по одному на вариант оформления (appliesTo):
+// например, «по нашей ТТН» и «без ТТН, ждём ТТН поставщика» - это разные сценарии на сайте.
+// Каждый вариант версионируется отдельно: при сохранении создаётся новая версия, активна одна на вариант.
+model SupplierTemplate {
+  id              Int            @id @default(autoincrement())
+  name            String
+  supplierId      Int?           @map("supplier_id")
+  supplier        Supplier?      @relation(fields: [supplierId], references: [id], onDelete: SetNull)
+  version         Int            @default(1)
+  isActive        Boolean        @default(true) @map("is_active")
+  // Для какого варианта оформления: ALWAYS - универсальный (запасной для всех вариантов),
+  // OWN_TTN / OWN_TTN_FILE / SUPPLIER_TTN - только для этого варианта. Выбор - templates.service.findForOrder
+  appliesTo       TemplateCondition @default(ALWAYS) @map("applies_to")
+  // Вид: ORDER - оформление заказа; STATUS - проверка статуса заказа у поставщика; TTN - поиск ТТН поставщика.
+  // У STATUS и TTN appliesTo всегда ALWAYS
+  kind            TemplateKind   @default(ORDER)
+  // Шаблон комментария для поставщика, напр. "Заказ {{order.crmId}}, предоплата {{order.prepaymentAmount}}"
+  commentTemplate String?        @map("comment_template")
+  // Поиск товара: стартовая страница, с которой BAS начинает поиск
+  searchStartUrl      String?    @map("search_start_url")
+  // URL поиска, напр. "https://site/search?q={{search.query}}" (если сайт ищет по ссылке)
+  searchUrlTemplate   String?    @map("search_url_template")
+  // Что искать, напр. "{{item.sku}}" или "{{item.name}} {{item.variant}}"
+  searchQueryTemplate String?    @map("search_query_template")
+  createdById     Int?           @map("created_by_id")
+  createdAt       DateTime       @default(now()) @map("created_at")
+  supplierForms   SupplierForm[]
+  // Всплывающие окна сайта (акции, cookies, подписка...) - как распознать и чем закрыть
+  popups          SupplierPopup[]
+
+  @@index([supplierId, appliesTo, isActive])
+  @@index([supplierId, kind, appliesTo, isActive], map: "suppliers_templates_supplier_kind_active_idx")
+  @@map("suppliers_templates")
+}
+
+enum TemplateKind {
+  ORDER
+  STATUS
+  TTN
+
+  @@map("template_kind")
+}
+
+// Страница сайта поставщика: вход, товар, корзина, оформление заказа, успех, ТТН...
+model SupplierForm {
+  id                 Int               @id @default(autoincrement())
+  name               String
+  supplierTemplateId Int
+  supplierTemplate   SupplierTemplate  @relation(fields: [supplierTemplateId], references: [id], onDelete: Cascade)
+  pageType           SupplierPageType  @default(OTHER) @map("page_type")
+  // URL или шаблон URL страницы (можно с {{item.sku}} и т.п.)
+  urlPattern         String?           @map("url_pattern")
+  // Когда страница нужна (напр. страница «ТТН поставщика» - только SUPPLIER_TTN)
+  condition          TemplateCondition @default(ALWAYS)
+  sortOrder          Int               @default(0) @map("sort_order")
+  description        String?
+
+  supplierFormSelector SupplierFormSelector[]
+
+  @@map("suppliers_forms")
+}
+
+// Поле/шаг на странице: селектор + действие + откуда брать значение + условие
+model SupplierFormSelector {
+  id             Int               @id @default(autoincrement())
+  name           String
+  supplierFormId Int
+  supplierForm   SupplierForm      @relation(fields: [supplierFormId], references: [id], onDelete: Cascade)
+  // Смысловой ключ поля (для отчётов об ошибках), напр. "ttnNumber", "lastName"
+  fieldKey       String?           @map("field_key")
+  action         SelectorAction    @default(FILL)
+  selectorType   SelectorType      @default(CSS) @map("selector_type")
+  selector       String            @default("")
+  // Источник значения из задания: recipient.lastName, ttn.number, ttn.fileUrl, item.sku ...
+  valueSource    String?           @map("value_source")
+  // Константа или шаблон со {{источниками}} (если valueSource не задан)
+  value          String?
+  // Доп. настройки: { "format": "local" } для телефона, { "map": {"novaposhta": "1"} } для SELECT и т.п.
+  options        Json?
+  condition      TemplateCondition @default(ALWAYS)
+  required       Boolean           @default(true)
+  sortOrder      Int               @default(0) @map("sort_order")
+  waitAfterMs    Int               @default(0) @map("wait_after_ms")
+  timeoutMs      Int               @default(10000) @map("timeout_ms")
+  // Пауза перед шагом и повторы: попыток всего attempts, между ними retryDelayMs
+  // (попытка не удалась: элемента нет за timeoutMs, действие упало или не выполнилась проверка options.expect)
+  waitBeforeMs   Int               @default(0) @map("wait_before_ms")
+  attempts       Int               @default(1)
+  retryDelayMs   Int               @default(1000) @map("retry_delay_ms")
+  description    String?
+  // Шаг внутри блока (REPEAT / IF / FOR_EACH_ITEM)
+  parentId       Int?                   @map("parent_id")
+  parent         SupplierFormSelector?  @relation("SelectorBlock", fields: [parentId], references: [id], onDelete: Cascade)
+  children       SupplierFormSelector[] @relation("SelectorBlock")
+  // Скриншот до/после шага: NONE | BEFORE | AFTER | BOTH
+  screenshot     String            @default("NONE")
+
+  @@index([parentId])
+  @@map("suppliers_forms_selectors")
+}
+
+// Всплывающее окно на сайте поставщика. BAS проверяет окна при открытии страницы и перед повтором
+// шага, который не удалось выполнить; если окно видно - закрывает его.
+model SupplierPopup {
+  id            Int                @id @default(autoincrement())
+  templateId    Int                @map("template_id")
+  template      SupplierTemplate   @relation(fields: [templateId], references: [id], onDelete: Cascade)
+  name          String
+  selectorType  SelectorType       @default(CSS) @map("selector_type")
+  // Селектор самого окна (по нему BAS понимает, что окно открыто)
+  selector      String
+  // Чем закрыть: кнопка «×» / «Не сейчас» (тот же тип селектора)...
+  closeSelector String?            @map("close_selector")
+  // ...или клавиша, напр. "Escape" (если кнопки нет)
+  closeKey      String?            @map("close_key")
+  // На каких страницах появляется; пусто - на любых
+  pageTypes     SupplierPageType[] @default([]) @map("page_types")
+  // Пауза после закрытия (анимация)
+  waitAfterMs   Int                @default(300) @map("wait_after_ms")
+  // Сколько ждать появления окна после открытия страницы, мс (окно всплывает через несколько секунд); 0 - проверить сразу
+  appearTimeoutMs Int              @default(0) @map("appear_timeout_ms")
+  sortOrder     Int                @default(0) @map("sort_order")
+  description   String?
+
+  @@index([templateId])
+  @@map("suppliers_popups")
+}
+
+enum SupplierPageType {
+  LOGIN    // вход в кабинет
+  SEARCH   // поиск товара
+  PRODUCT  // карточка товара (выбор варианта, количество, в корзину) - повторяется для каждого товара
+  CART     // корзина
+  CHECKOUT // оформление заказа
+  SUCCESS  // заказ оформлен - прочитать номер заказа у поставщика
+  TTN      // где поставщик показывает свою ТТН
+  OTHER
+
+  @@map("supplier_page_type")
+}
+
+enum SelectorAction {
+  FILL     // ввести текст
+  SELECT   // выбрать значение в списке
+  CLICK    // нажать
+  UPLOAD   // загрузить файл (PDF ТТН)
+  CHECK    // отметить чекбокс/радио
+  WAIT_FOR // дождаться появления элемента
+  READ     // прочитать значение (номер заказа, ТТН поставщика) и прислать в сервис
+  COUNT         // посчитать элементы по селектору и сохранить в переменную
+  REPEAT        // блок: повторять вложенные шаги (N раз / пока условие / до условия)
+  IF            // блок: выполнить вложенные шаги при условии
+  FOR_EACH_ITEM // блок: вложенные шаги для каждого товара заказа
+  VERIFY_CART   // сверить корзину поставщика с заказом
+
+  @@map("selector_action")
+}
+
+enum SelectorType {
+  CSS
+  XPATH
+
+  @@map("selector_type")
+}
+
+// Когда применять страницу/поле - в зависимости от режима ТТН задания
+enum TemplateCondition {
+  ALWAYS
+  OWN_TTN       // отправка по нашей ТТН (номер)
+  OWN_TTN_FILE  // отправка по нашей ТТН и поставщику нужен PDF
+  SUPPLIER_TTN  // ТТН создаёт поставщик (вводим адрес получателя)
+
+  @@map("template_condition")
+}

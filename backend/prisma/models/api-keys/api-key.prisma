@@ -1,0 +1,27 @@
+// API-ключи для машинного доступа (BAS, внешние сервисы).
+// Сам ключ показывается один раз при создании; в БД - только bcrypt-хэш.
+// Поиск - по prefix (открытая часть ключа), затем bcrypt.compare.
+model ApiKey {
+  id                 Int       @id @default(autoincrement())
+  name               String
+  description        String?
+  // Публичная часть ключа (ao_xxxxxxxx) - чтобы узнавать ключ в списке
+  prefix             String    @unique
+  keyHash            String    @map("key_hash")
+  scopes             String[]  @default([])
+  // Пустой массив = доступ с любого IP
+  allowedIps         String[]  @default([]) @map("allowed_ips")
+  // null = без ограничения
+  rateLimitPerMinute Int?      @map("rate_limit_per_minute")
+  isActive           Boolean   @default(true) @map("is_active")
+  expiresAt          DateTime? @map("expires_at")
+  lastUsedAt         DateTime? @map("last_used_at")
+  lastUsedIp         String?   @map("last_used_ip")
+  revokedAt          DateTime? @map("revoked_at")
+  createdById        Int?      @map("created_by_id")
+  createdBy          User?     @relation(fields: [createdById], references: [id], onDelete: SetNull)
+  createdAt          DateTime  @default(now()) @map("created_at")
+  updatedAt          DateTime  @updatedAt @map("updated_at")
+
+  @@map("api_keys")
+}

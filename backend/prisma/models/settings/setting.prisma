@@ -1,0 +1,9 @@
+// Настройки сервиса, меняемые без перезапуска (панель / Telegram-бот). Ключ -> JSON.
+model AppSetting {
+  key         String   @id
+  value       Json
+  updatedById Int?     @map("updated_by_id")
+  updatedAt   DateTime @updatedAt @map("updated_at")
+
+  @@map("app_settings")
+}

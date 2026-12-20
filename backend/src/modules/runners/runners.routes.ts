@@ -1,7 +1,7 @@
 import { Router, type Request } from 'express';
 import { rateLimit } from 'express-rate-limit';
 import { z } from 'zod';
-import { encrypt, decrypt, randomToken, sha256 } from '@/lib/crypto';
+import { encrypt, decrypt, randomToken, sha256, blindIndex, safeEqual } from '@/lib/crypto';
 import { hashPassword, verifyHash } from '@/lib/hash';
 import { prisma } from '@/lib/prisma';
 import { generateSecret, otpauthUrl, verifyTotp } from '@/lib/totp';
@@ -13,6 +13,14 @@ import type { ApiKeyAuth, UserAuth } from '@/shared/types/express';
 
 const prefix = 'runner.auth.v1.';
 const sessionSeconds = 8 * 3600;
+const username = z
+  .string()
+  .trim()
+  .min(3)
+  .max(64)
+  .regex(/^[a-zA-Z0-9._@-]+$/);
+const challengeSeconds = 180;
+const lockMs = 5 * 60_000;
 const password = z
   .string()
   .min(12)
@@ -20,6 +28,12 @@ const password = z
   .refine(s => Buffer.byteLength(s) <= 72 && s.trim().length >= 12);
 const otp = z.string().regex(/^\d{6}$/);
 const stateSchema = z.object({
+  username: username.optional(),
+  challenges: z
+    .array(z.object({ hash: z.string(), expires: z.number(), prefix: z.string(), tries: z.number() }))
+    .default([]),
+  failures: z.array(z.number()).default([]),
+  lockedUntil: z.number().default(0),
   passwordHash: z.string(),
   secret: z.string().nullable(),
   counter: z.number().nullable(),
@@ -28,6 +42,10 @@ const stateSchema = z.object({
   lastLogin: z.string().nullable()
 });
 type State = z.infer<typeof stateSchema>;
+// У ранее подключённых серверов нет поля username. Стабильный логин виден администратору
+// без миграции и не меняется при смене пароля или перевыпуске ключа.
+const loginName = (state: State, id: number) =>
+  state.username ?? 'runner-' + blindIndex('runner-login:v1:' + id)!.slice(0, 12);
 const actor = (req: Request) => (req.auth as UserAuth).userId;
 const machine = (req: Request) => req.auth as ApiKeyAuth;
 const admin = authenticate({ allow: ['user'], roles: ['ADMIN'] });
@@ -35,13 +53,14 @@ const keyAuth = authenticate({ allow: ['apiKey'], scopes: ['orders:read', 'order
 const limiter = rateLimit({
   windowMs: 60_000,
   limit: 10,
+  skipSuccessfulRequests: true,
   keyGenerator: req => String(machine(req).apiKeyId),
   standardHeaders: 'draft-7',
   legacyHeaders: false,
   message: { message: 'Слишком много попыток. Подождите минуту' }
 });
 const denied = () => HttpError.forbidden('Исполнитель не подключён или доступ отозван');
-const invalid = () => HttpError.unauthorized('Проверьте пароль и одноразовый код');
+const invalid = () => HttpError.unauthorized('Проверьте данные для входа');
 const sessionHash = (req: Request) => sha256(req.get('X-Runner-Session') ?? '');
 const requireSession = (state: State, key: ApiKeyAuth, hash: string) => {
   const session = state.sessions.find(s => s.hash === hash && s.prefix === key.prefix && s.expires > Date.now());
@@ -103,6 +122,8 @@ r.get('/', admin, async (_req, res) => {
         const state = states.get(k.id)!;
         return {
           ...k,
+          username: loginName(state, k.id),
+          lockedUntil: state.lockedUntil > Date.now() ? new Date(state.lockedUntil).toISOString() : null,
           twoFactor: !!state.secret,
           lastLogin: state.lastLogin,
           sessions:
@@ -115,11 +136,22 @@ r.get('/', admin, async (_req, res) => {
 });
 
 r.post('/', admin, async (req, res) => {
-  const input = z.object({ name: z.string().trim().min(3).max(64), password }).parse(req.body);
+  const input = z.object({ name: z.string().trim().min(3).max(64), username, password }).parse(req.body);
   const passwordHash = await hashPassword(input.password);
   const created = await prisma.$transaction(async tx => {
     const key = await keys.create({ name: input.name, allowedIps: [] }, actor(req), tx);
-    const state: State = { passwordHash, secret: null, counter: null, pending: null, sessions: [], lastLogin: null };
+    const state: State = {
+      username: input.username,
+      challenges: [],
+      failures: [],
+      lockedUntil: 0,
+      passwordHash,
+      secret: null,
+      counter: null,
+      pending: null,
+      sessions: [],
+      lastLogin: null
+    };
     await tx.appSetting.create({ data: { key: prefix + key.id, value: state, updatedById: actor(req) } });
     return key;
   });
@@ -130,8 +162,9 @@ r.post('/:id/manage', admin, async (req, res) => {
   const { id } = itemIdParamsSchema.parse(req.params);
   const input = z
     .discriminatedUnion('action', [
+      z.object({ action: z.literal('username'), username }),
       z.object({ action: z.literal('password'), password }),
-      z.object({ action: z.enum(['pause', 'resume', 'revoke', 'logout', 'reset-2fa']) })
+      z.object({ action: z.enum(['pause', 'resume', 'revoke', 'logout', 'reset-2fa', 'unlock']) })
     ])
     .parse(req.body);
   await readState(id);
@@ -146,6 +179,12 @@ r.post('/:id/manage', admin, async (req, res) => {
     await change(
       id,
       state => {
+        if (input.action === 'username') state.username = input.username;
+        if (input.action === 'unlock' || input.action === 'username' || input.action === 'password') {
+          state.lockedUntil = 0;
+          state.failures = [];
+        }
+        if (input.action === 'unlock') return;
         if (hash) state.passwordHash = hash;
         if (input.action === 'reset-2fa') {
           state.secret = null;
@@ -153,6 +192,7 @@ r.post('/:id/manage', admin, async (req, res) => {
         }
         state.pending = null;
         state.sessions = [];
+        state.challenges = [];
       },
       actor(req)
     );
@@ -163,30 +203,121 @@ r.post('/:id/manage', admin, async (req, res) => {
 r.get('/status', keyAuth, async (req, res) => {
   const key = machine(req);
   const state = await readState(key.apiKeyId);
-  res.json({ id: key.apiKeyId, name: key.name, twoFactor: !!state.secret, ok: true });
+  res.json({ id: key.apiKeyId, name: key.name, ok: true });
 });
+
+function ensureUnlocked(state: State) {
+  if (state.lockedUntil > Date.now())
+    throw HttpError.tooManyRequests('Вход временно заблокирован', {
+      retryAfter: Math.ceil((state.lockedUntil - Date.now()) / 1000)
+    });
+}
+
+// Возвращаем ошибку из транзакции, чтобы счётчик сохранился и при неудаче.
+function failure(state: State, error = invalid()) {
+  const now = Date.now();
+  state.failures = state.failures.filter(t => t > now - lockMs);
+  state.failures.push(now);
+  if (state.failures.length >= 5) {
+    state.challenges = [];
+    state.failures = [];
+    state.lockedUntil = now + lockMs;
+    return HttpError.tooManyRequests('Вход временно заблокирован', { retryAfter: lockMs / 1000 });
+  }
+  return error;
+}
+
+function startSession(state: State, key: ApiKeyAuth) {
+  const now = Date.now();
+  const token = randomToken();
+  state.failures = [];
+  state.lockedUntil = 0;
+  state.lastLogin = new Date(now).toISOString();
+  state.sessions = state.sessions.filter(s => s.expires > now && s.prefix === key.prefix).slice(-4);
+  state.sessions.push({ hash: sha256(token), prefix: key.prefix, expires: now + sessionSeconds * 1000 });
+  return { loginVersion: 2, token, expiresIn: sessionSeconds };
+}
 
 r.post('/login', keyAuth, limiter, async (req, res) => {
   const key = machine(req);
-  const input = z.object({ password: z.string().min(1).max(72), code: otp.optional() }).parse(req.body);
+  const input = z
+    .object({ username: z.string().trim().min(1).max(64), password: z.string().min(1).max(72) })
+    .strict()
+    .safeParse(req.body);
+  if (!input.success) throw invalid();
   const initial = await readState(key.apiKeyId);
-  if (Buffer.byteLength(input.password) > 72 || !(await verifyHash(input.password, initial.passwordHash)))
-    throw invalid();
-  const token = randomToken();
-  await change(
+  ensureUnlocked(initial);
+  const { username: entered, password: pass } = input.data;
+  // Всегда проверяем bcrypt, в том числе при неверном логине.
+  const matches = await verifyHash(pass, initial.passwordHash);
+  const result = await change(
     key.apiKeyId,
     state => {
-      if (state.passwordHash !== initial.passwordHash) throw invalid();
-      if (state.secret) consume(state, state.secret, input.code ?? '');
+      ensureUnlocked(state);
+      if (
+        state.passwordHash !== initial.passwordHash ||
+        state.username !== initial.username ||
+        state.secret !== initial.secret
+      )
+        throw invalid();
+      if (
+        !safeEqual(sha256(entered), sha256(loginName(state, key.apiKeyId))) ||
+        !matches ||
+        Buffer.byteLength(pass) > 72
+      )
+        return failure(state);
+      if (!state.secret) return startSession(state, key);
+      const challenge = randomToken();
       const now = Date.now();
-      state.lastLogin = new Date(now).toISOString();
-      state.sessions = state.sessions.filter(s => s.expires > now && s.prefix === key.prefix).slice(-4);
-      state.sessions.push({ hash: sha256(token), prefix: key.prefix, expires: now + sessionSeconds * 1000 });
+      state.challenges = state.challenges.filter(c => c.expires > now && c.prefix === key.prefix).slice(-4);
+      state.challenges.push({
+        hash: sha256(challenge),
+        expires: now + challengeSeconds * 1000,
+        prefix: key.prefix,
+        tries: 0
+      });
+      return { loginVersion: 2, requires2fa: true, challenge, expiresIn: challengeSeconds };
     },
     undefined,
     key
   );
-  res.json({ token, expiresIn: sessionSeconds });
+  if (result instanceof HttpError) throw result;
+  res.json(result);
+});
+
+r.post('/login/verify', keyAuth, limiter, async (req, res) => {
+  const key = machine(req);
+  const input = z
+    .object({ challenge: z.string().regex(/^[a-zA-Z0-9_-]{43}$/), code: otp })
+    .strict()
+    .safeParse(req.body);
+  if (!input.success) throw invalid();
+  const hash = sha256(input.data.challenge);
+  const result = await change(
+    key.apiKeyId,
+    state => {
+      ensureUnlocked(state);
+      const ticket = state.challenges.find(c => c.hash === hash && c.prefix === key.prefix && c.expires > Date.now());
+      const expired = () => HttpError.conflict('Начните вход заново');
+      if (!ticket || !state.secret) throw expired();
+      const counter = verifyTotp(decrypt(state.secret), input.data.code);
+      if (counter === null || counter <= (state.counter ?? -1)) {
+        ticket.tries++;
+        if (ticket.tries >= 3) {
+          state.challenges = state.challenges.filter(c => c !== ticket);
+          return failure(state, expired());
+        }
+        return failure(state);
+      }
+      state.challenges = state.challenges.filter(c => c !== ticket);
+      state.counter = counter;
+      return startSession(state, key);
+    },
+    undefined,
+    key
+  );
+  if (result instanceof HttpError) throw result;
+  res.json(result);
 });
 
 r.get('/session', keyAuth, async (req, res) => {
@@ -242,6 +373,7 @@ r.post('/2fa/:action', keyAuth, limiter, async (req, res) => {
       }
       state.pending = null;
       state.sessions = [];
+      state.challenges = [];
       return { twoFactor: !!state.secret };
     },
     undefined,

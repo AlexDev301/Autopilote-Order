@@ -86,7 +86,7 @@ export async function create(dto: CreateApiKeyDto, createdById?: number, db: Pri
 // завершать сеансы, даже если администратор отключил ключ через «API-ключи».
 async function endRunnerSessions(tx: Prisma.TransactionClient, id: number, revoked = false) {
   const reset = JSON.stringify({
-    sessions: [], pending: null,
+    sessions: [], challenges: [], pending: null,
     ...(revoked && { secret: null, counter: null, passwordHash: '' })
   });
   await tx.$executeRaw`UPDATE app_settings SET value = value || ${reset}::jsonb, updated_at = CURRENT_TIMESTAMP

@@ -109,6 +109,45 @@ describe.skipIf(!HAS_TEST_DB)('Защита заказов при повторе
     expect((await orders.update(o.id, { deliveryNumber: B, ttnFileUrl: url })).ttnFileDownloadUrl).toBe(url);
   });
 
+  it.each([true, false])('НП, ручной запуск %s — резервный PDF сохраняется один раз за одну попытку', async force => {
+    const o = await make({ deliveryNumber: A, deliveryProvider: 'novaposhta', ttnMode: 'OWN_TTN',
+      ttnFileRequired: true, ttnPdfNextAt: new Date(0), ttnPdfLastError: 'old' });
+    vi.spyOn(s3, 'isS3Configured').mockReturnValue(true);
+    const get = vi.fn<typeof fetch>().mockResolvedValueOnce(new Response('not found', { status: 404 }))
+      .mockResolvedValueOnce(new Response('%PDF-1.4 reserve'));
+    vi.stubGlobal('fetch', get);
+    const store = vi.spyOn(files, 'store').mockResolvedValue({ key: 'reserve.pdf' } as never);
+    expect((await pdf.fetchForOrder(o.id, { force })).status).toBe('saved');
+    expect(get).toHaveBeenCalledTimes(2);
+    expect(store).toHaveBeenCalledTimes(1);
+    expect(store).toHaveBeenCalledWith({ buffer: Buffer.from('%PDF-1.4 reserve'), kind: 'TTN', originalName: `TTN-${A}.pdf` });
+    expect(await row(o.id)).toMatchObject({ ttnFileKey: 'reserve.pdf', ttnPdfAttempts: 1, ttnPdfLastError: null, ttnPdfNextAt: null });
+  });
+
+  it('НП — ошибка обоих адресов планирует один повтор и не перезаписывает файл', async () => {
+    const o = await make({ ...oldPdf, deliveryProvider: 'novaposhta' });
+    vi.spyOn(s3, 'isS3Configured').mockReturnValue(true);
+    const get = vi.fn<typeof fetch>().mockResolvedValueOnce(new Response('', {status: 404}))
+      .mockResolvedValueOnce(new Response('', {status: 503}));
+    vi.stubGlobal('fetch', get);
+    const store = vi.spyOn(files, 'store');
+    await expect(pdf.fetchForOrder(o.id, { force: true })).rejects.toThrow(/HTTP 404.*HTTP 503/);
+    expect(get).toHaveBeenCalledTimes(2);
+    expect(store).not.toHaveBeenCalled();
+    expect(await row(o.id)).toMatchObject({ ttnFileKey: 'old.pdf', ttnFileUrl: oldPdf.ttnFileUrl,
+      ttnPdfAttempts: 4, ttnPdfLastError: expect.stringMatching(/HTTP 404.*HTTP 503/), ttnPdfNextAt: expect.any(Date) });
+  });
+
+  it('ошибка S3 после успешной загрузки не вызывает запрос по второму адресу', async () => {
+    const o = await make({ deliveryNumber: A, deliveryProvider: 'novaposhta' });
+    vi.spyOn(s3, 'isS3Configured').mockReturnValue(true);
+    const get = vi.fn<typeof fetch>().mockResolvedValueOnce(new Response('%PDF-1.4'));
+    vi.stubGlobal('fetch', get);
+    vi.spyOn(files, 'store').mockRejectedValue(new Error('S3 error'));
+    await expect(pdf.fetchForOrder(o.id, { force: true })).rejects.toThrow('S3 error');
+    expect(get).toHaveBeenCalledTimes(1);
+  });
+
   it('поздняя ошибка загрузки не сбивает попытки новой ТТН', async () => {
     const o = await make({ deliveryNumber: A, deliveryProvider: 'novaposhta', ttnMode: 'OWN_TTN', ttnFileRequired: true });
     vi.spyOn(s3, 'isS3Configured').mockReturnValue(true);

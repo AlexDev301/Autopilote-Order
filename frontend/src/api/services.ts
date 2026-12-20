@@ -146,8 +146,11 @@ export const ordersApi = {
   setCall: (id: number, dto: CallDto) => http.patch<Order>(`/orders/${id}/call`, dto).then(r => r.data),
   recheckBuyer: (id: number) => http.post<Order>(`/orders/${id}/buyer-check`).then(r => r.data),
   skipBuyerCheck: (id: number) => http.post<Order>(`/orders/${id}/buyer-check/skip`).then(r => r.data),
+  // Для НП возможны два последовательных запроса по 30 секунд и сохранение в S3.
   fetchTtnFile: (id: number) =>
-    http.post<Record<string, unknown> & { order: Order }>(`/orders/${id}/ttn-file/fetch`).then(r => r.data)
+    http
+      .post<Record<string, unknown> & { order: Order }>(`/orders/${id}/ttn-file/fetch`, undefined, { timeout: 90_000 })
+      .then(r => r.data)
 };
 
 // ── Поставщики и шаблоны ───────────────────────────────────────────────────

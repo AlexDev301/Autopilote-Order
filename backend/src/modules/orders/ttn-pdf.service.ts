@@ -56,8 +56,29 @@ export function supportsCarrier(deliveryProvider: string | null) {
   return carrierFromProvider(deliveryProvider) === 'novaposhta';
 }
 
+function npMarkingUrl(ttn: string, account: 1 | 2) {
+  return ttnPdfUrl(ttn, `{base}/${NP_PDF_CODE}/print-marking/{ttn}/${account}/?formId=1`);
+}
+
+// Оба адреса НП входят в одну попытку. Меняем только стандартный путь SalesDrive,
+// не затрагивая другие службы, внешние сайты и произвольные шаблоны.
 export async function downloadTtnPdf(ttn: string, template?: string): Promise<Buffer> {
-  let url = ttnPdfUrl(ttn, template);
+  const primary = ttnPdfUrl(ttn, template);
+  if (primary !== npMarkingUrl(ttn, 1)) return downloadPdfAt(primary);
+
+  try {
+    return await downloadPdfAt(primary, AbortSignal.timeout(30_000));
+  } catch (first) {
+    try {
+      return await downloadPdfAt(npMarkingUrl(ttn, 2), AbortSignal.timeout(30_000));
+    } catch (second) {
+      const reason = (e: unknown) => (e instanceof Error ? e.message : String(e)).slice(0, 440);
+      throw new Error(`Новая почта /1/ — ${reason(first)}. /2/ — ${reason(second)}`);
+    }
+  }
+}
+
+async function downloadPdfAt(url: string, deadline?: AbortSignal): Promise<Buffer> {
   const allowedOrigin = new URL(env.SALESDRIVE_URL).origin;
   // Ключ API - только на адрес SalesDrive: ссылка способа доставки может вести на другой сайт
   const apiKey = env.SALESDRIVE_TTN_PDF_SEND_API_KEY && new URL(url).origin === allowedOrigin ? env.SALESDRIVE_API_KEY : undefined;
@@ -75,9 +96,10 @@ export async function downloadTtnPdf(ttn: string, template?: string): Promise<Bu
         ...(apiKey && { 'X-Api-Key': apiKey })
       },
       redirect: apiKey ? 'manual' : 'follow',
-      signal: AbortSignal.timeout(30_000)
+      signal: deadline ?? AbortSignal.timeout(30_000)
     });
     if (!apiKey || res.status < 300 || res.status >= 400) break;
+    await res.body?.cancel().catch(() => undefined);
     const location = res.headers.get('location');
     if (!location) throw new Error(`Редирект без Location при скачивании ${url}`);
     const next = new URL(location, url);
@@ -87,10 +109,16 @@ export async function downloadTtnPdf(ttn: string, template?: string): Promise<Bu
     url = next.toString();
     if (hop === 3) throw new Error('Слишком много редиректов');
   }
-  if (!res || !res.ok) throw new Error(`HTTP ${res?.status} при скачивании ${url}`);
+  if (!res || !res.ok) {
+    await res?.body?.cancel().catch(() => undefined);
+    throw new Error(`HTTP ${res?.status} при скачивании ${url}`);
+  }
 
   const declared = Number(res.headers.get('content-length') ?? 0);
-  if (declared > MAX_PDF_BYTES) throw new Error(`PDF слишком большой: ${declared} байт`);
+  if (declared > MAX_PDF_BYTES) {
+    await res.body?.cancel().catch(() => undefined);
+    throw new Error(`PDF слишком большой: ${declared} байт`);
+  }
 
   // Читаем потоком и обрываем, как только превышен лимит (content-length может врать или отсутствовать)
   const chunks: Uint8Array[] = [];

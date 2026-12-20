@@ -1,11 +1,14 @@
 import { createServer, type IncomingHttpHeaders } from 'node:http';
 import type { AddressInfo } from 'node:net';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 
-const { downloadTtnPdf } = await import('@/modules/orders/ttn-pdf.service');
+const { env } = await import('@/config/env');
+const { downloadTtnPdf, pdfUrlTemplateFor } = await import('@/modules/orders/ttn-pdf.service');
 
 // Сервер ведёт себя как SalesDrive: на строгий Accept без */* - 406, иначе PDF
 let base = '';
+let first = 'pdf';
+let second = 'pdf';
 const seen: Array<{ method?: string; url?: string; headers: IncomingHttpHeaders }> = [];
 const server = createServer((req, res) => {
   seen.push({ method: req.method, url: req.url, headers: req.headers });
@@ -13,6 +16,12 @@ const server = createServer((req, res) => {
     res.writeHead(406, { 'Content-Type': 'text/html' }).end('Not Acceptable');
     return;
   }
+  const answer = req.url?.includes('/2/?') ? second : first;
+  if (answer === '404') return res.writeHead(404).end();
+  if (answer === 'html') return res.writeHead(200, { 'Content-Type': 'text/html' }).end('<html>error</html>');
+  if (answer === 'empty') return res.writeHead(200, { 'Content-Type': 'application/pdf' }).end();
+  if (answer === 'broken') return res.writeHead(200, { 'Content-Type': 'application/pdf' }).end('not a PDF');
+  if (answer === 'redirect') return res.writeHead(302, { Location: 'https://other.invalid/' }).end();
   res.writeHead(200, { 'Content-Type': 'application/octet-stream' }).end('%PDF-1.4 test');
 });
 
@@ -33,5 +42,81 @@ describe('Скачивание PDF ТТН', () => {
     expect(r.headers['user-agent']).toContain('AutoOrder');
     // Ключ API на чужой адрес не уходит
     expect(r.headers['x-api-key']).toBeUndefined();
+  });
+});
+
+describe('Резервный адрес Новой почты', () => {
+  const saved = {
+    SALESDRIVE_URL: env.SALESDRIVE_URL,
+    SALESDRIVE_TTN_PDF_URL: env.SALESDRIVE_TTN_PDF_URL,
+    SALESDRIVE_TTN_PDF_SEND_API_KEY: env.SALESDRIVE_TTN_PDF_SEND_API_KEY
+  };
+  const ttn = '20450000000001';
+  const template = '{base}/nova-poshta/print-marking/{ttn}/1/?formId=1';
+  const paths = [1, 2].map(i => `/nova-poshta/print-marking/${ttn}/${i}/?formId=1`);
+  beforeEach(() => {
+    seen.length = 0;
+    first = 'pdf';
+    second = 'pdf';
+    env.SALESDRIVE_URL = base + '/';
+    env.SALESDRIVE_TTN_PDF_URL = '{base}/{delivery_code}/print-marking/{ttn}/1/?formId=1';
+    env.SALESDRIVE_TTN_PDF_SEND_API_KEY = true;
+  });
+  afterEach(() => {
+    Object.assign(env, saved);
+    vi.unstubAllGlobals();
+    first = second = 'pdf';
+  });
+
+  it('одного правильного PDF достаточно', async () => {
+    await downloadTtnPdf(ttn, template);
+    expect(seen.map(r => r.url)).toEqual([paths[0]]);
+  });
+
+  it.each(['404', 'html', 'empty', 'broken', 'redirect'])('первый ответ %s, второй даёт PDF', async kind => {
+    first = kind;
+    const resolved = pdfUrlTemplateFor({ deliveryProvider: 'novaposhta', deliveryMethod: null });
+    expect(resolved).toBe(template);
+    const pdf = await downloadTtnPdf(ttn, resolved!);
+    expect(pdf.toString()).toBe('%PDF-1.4 test');
+    expect(seen.map(r => r.url)).toEqual(paths);
+    expect(seen.every(r => r.headers['x-api-key'] === env.SALESDRIVE_API_KEY)).toBe(true);
+  });
+
+  it('после таймаута второй запрос получает отдельный таймер', async () => {
+    const get = vi
+      .fn<typeof fetch>()
+      .mockRejectedValueOnce(new Error('timeout'))
+      .mockResolvedValueOnce(new Response('%PDF-1.4'));
+    vi.stubGlobal('fetch', get);
+    await downloadTtnPdf(ttn, template);
+    expect(get.mock.calls.map(([url]) => url)).toEqual(paths.map(path => base + path));
+    expect(get.mock.calls[1][1]?.signal).not.toBe(get.mock.calls[0][1]?.signal);
+  });
+
+  it('обе ошибки видны, третьего запроса нет', async () => {
+    first = '404';
+    second = 'html';
+    await expect(downloadTtnPdf(ttn, template)).rejects.toThrow(/[/]1[/].*HTTP 404.*[/]2[/].*не PDF/);
+    expect(seen.map(r => r.url)).toEqual(paths);
+  });
+
+  it.each([
+    '{base}/ukrposhta/print-marking/{ttn}/1/?formId=1',
+    '{base}/nova-poshta/print-marking/{ttn}/2/?formId=1',
+    '{base}/custom/{ttn}/1/?formId=1',
+    '{base}/nova-poshta/print-marking/{ttn}/1/?formId=7'
+  ])('другой адрес не меняется — %s', async url => {
+    first = second = '404';
+    await expect(downloadTtnPdf(ttn, url)).rejects.toThrow('HTTP 404');
+    expect(seen).toHaveLength(1);
+  });
+
+  it('совпадающий путь на другом сервере не получает ключ и второй запрос', async () => {
+    first = '404';
+    env.SALESDRIVE_URL = 'http://127.0.0.1:1';
+    await expect(downloadTtnPdf(ttn, template.replace('{base}', base))).rejects.toThrow('HTTP 404');
+    expect(seen.map(r => r.url)).toEqual([paths[0]]);
+    expect(seen[0].headers['x-api-key']).toBeUndefined();
   });
 });

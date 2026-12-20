@@ -186,6 +186,7 @@ export type UpdateOrderDto = z.infer<typeof updateOrderSchema>;
 export const decisionSchema = z.object({
   // SUPPLIER - отправка от поставщика (задание уйдёт BAS), OWN_STOCK - со своего склада (BAS не получит)
   source: z.enum(['SUPPLIER', 'OWN_STOCK']),
+  confirmNoOrder: z.boolean().optional(),
   // Для OWN_STOCK можно сразу указать ТТН - она запишется в заявку CRM
   deliveryNumber: ttnNumberField.nullish()
 });

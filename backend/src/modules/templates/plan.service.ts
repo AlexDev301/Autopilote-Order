@@ -147,7 +147,7 @@ function canSeeCredentials(auth: AuthContext | undefined) {
  */
 export async function buildPlan(orderId: number, auth?: AuthContext, opts: { kind?: TemplateKind } = {}) {
   const kind = opts.kind ?? 'ORDER';
-  const order = await orders.getById(orderId, true);
+  const order = await orders.getById(orderId, true, false, auth);
   const warnings: string[] = [];
   if (!order.supplierId || !order.supplier) {
     throw HttpError.conflict('У задания не назначен поставщик');

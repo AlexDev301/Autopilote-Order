@@ -1318,6 +1318,7 @@ export interface BlackboxReportDraft extends Omit<BlackboxReportDto, 'typeTrack'
 }
 
 export interface DecisionDto {
+  confirmNoOrder?: boolean;
   source: FulfillmentSource;
   deliveryNumber?: string | null;
 }

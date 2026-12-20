@@ -1,3 +1,4 @@
+import { hasScopes } from '@/modules/api-keys/api-key.scopes';
 import * as supplierHealth from '@/modules/suppliers/supplier-health';
 import { MISSING_CREDENTIALS, NO_CREDENTIALS_REASON, suppliersMissingCredentials } from '@/modules/suppliers/credentials-gate';
 import { getAdapter } from '@/modules/suppliers/api/registry';
@@ -57,10 +58,11 @@ type OrderWithRelations = Prisma.OrderGetPayload<{ include: typeof include }>;
  * Расшифровываем ПДн для выдачи и подставляем ссылку на файл ТТН.
  * Сырой ответ CRM большой и содержит ПДн - отдаём только по запросу.
  */
-async function present(order: OrderWithRelations, includeRaw = false, includeBuyerReport = false) {
+async function present(order: OrderWithRelations, includeRaw = false, includeBuyerReport = false, auth?: AuthContext) {
+  const readFiles = auth?.type !== 'apiKey' || hasScopes(auth.scopes, ['files:read']);
   // claimToken наружу не отдаём - его получает только BAS в ответе на claim.
   // Отчёт BlackBox (ФИО, невыкупы) - только пользователям панели в карточке задания, не BAS и не в списке
-  const { crmPayload, recipientPhoneHash: _h, customer, claimToken: _ct, buyerReport, _count, ...rest } = order;
+  const { crmPayload, recipientPhoneHash: _h, customer, claimToken: _ct, checkToken: _check, buyerReport, _count, ...rest } = order;
   const { phoneHash: _ph, ...cust } = customer;
   return {
     ...rest,
@@ -86,7 +88,11 @@ async function present(order: OrderWithRelations, includeRaw = false, includeBuy
     ),
     screenshotCount: _count.files,
     // Ссылка на PDF ТТН: загруженный в S3 файл (подписанная ссылка) или внешний URL
-    ttnFileDownloadUrl: (await files.urlForKey(order.ttnFileKey, `ТТН-${order.originalId}.pdf`)) ?? order.ttnFileUrl,
+    ttnFileKey: readFiles ? order.ttnFileKey : null,
+    ttnFileUrl: readFiles ? order.ttnFileUrl : null,
+    ttnFileDownloadUrl: readFiles
+      ? (await files.urlForKey(order.ttnFileKey, `ТТН-${order.originalId}.pdf`)) ?? order.ttnFileUrl
+      : null,
     ...(includeRaw && { crmPayload: decryptJson(crmPayload) }),
     buyerReport: includeBuyerReport ? buyerCheck.reportOf(buyerReport) : null
   };
@@ -94,6 +100,7 @@ async function present(order: OrderWithRelations, includeRaw = false, includeBuy
 
 function blockedReason(o: {
   taskStatus: TaskStatus;
+  placementUncertain: boolean;
   stockCheckedAt: Date | null;
   stockCheckError: string | null;
   decisionReasons: string[];
@@ -119,6 +126,7 @@ function blockedReason(o: {
   }
   if (o.taskStatus === 'OWN_STOCK') return 'Отправка со своего склада - исполнитель задание не выполняет';
   if (o.taskStatus !== 'NEW') return null;
+  if (o.placementUncertain) return 'Проверьте в кабинете поставщика, был ли оформлен заказ, и подтвердите результат перед повтором';
   if (o.refusedAt) return 'Покупатель отказался от заказа';
   if (o.dataIssue) return `Проблема с данными заявки: ${o.dataIssue}`;
   if (!o.autoOrder) return 'В CRM снята галочка «Автозамовлення»';
@@ -155,7 +163,7 @@ function lockOwner(auth: AuthContext | undefined) {
   return auth.type === 'apiKey' ? `apikey:${auth.apiKeyId}` : `user:${auth.userId}`;
 }
 
-export async function list(q: ListOrdersQuery) {
+export async function list(q: ListOrdersQuery, auth?: AuthContext) {
   const where: Prisma.OrderWhereInput = {
     taskStatus: q.taskStatus ? { in: q.taskStatus } : undefined,
     autoOrder: q.autoOrder,
@@ -191,7 +199,7 @@ export async function list(q: ListOrdersQuery) {
     items: await (async () => {
       // Цвет статуса у поставщика - одним запросом на страницу
       const colors = await supplierStatuses.colorsFor(items);
-      return Promise.all(items.map(async o => ({ ...(await present(o, q.includeRaw)), supplierStatusColor: colors.get(o.id) ?? null })));
+      return Promise.all(items.map(async o => ({ ...(await present(o, q.includeRaw, false, auth)), supplierStatusColor: colors.get(o.id) ?? null })));
     })(),
     total,
     page: q.page,
@@ -226,10 +234,10 @@ async function findOrThrow(id: number) {
   return order;
 }
 
-export async function getById(id: number, includeRaw = false, includeBuyerReport = false) {
+export async function getById(id: number, includeRaw = false, includeBuyerReport = false, auth?: AuthContext) {
   const order = await findOrThrow(id);
   return {
-    ...(await present(order, includeRaw, includeBuyerReport)),
+    ...(await present(order, includeRaw, includeBuyerReport, auth)),
     statusMonitor: await statusMonitorInfo(order),
     supplierStatusColor: (await supplierStatuses.colorsFor([order])).get(order.id) ?? null,
     // Товары у разных поставщиков - из кого выбирать (поставщик и его товары)
@@ -285,10 +293,10 @@ export async function statusMonitorInfo(order: {
   };
 }
 
-export async function getByCrmId(crmId: string, includeRaw = false, includeBuyerReport = false) {
+export async function getByCrmId(crmId: string, includeRaw = false, includeBuyerReport = false, auth?: AuthContext) {
   const order = await prisma.order.findUnique({ where: { originalId: crmId }, include });
   if (!order) throw HttpError.notFound('Order not found');
-  return { ...(await present(order, includeRaw, includeBuyerReport)), statusMonitor: await statusMonitorInfo(order) };
+  return { ...(await present(order, includeRaw, includeBuyerReport, auth)), statusMonitor: await statusMonitorInfo(order) };
 }
 
 /** Сводка по очереди - для дашборда и мониторинга */
@@ -313,6 +321,9 @@ export async function claimNext(dto: ClaimDto, auth: AuthContext | undefined) {
   const stockFilter = stockCheck.isEnabled() ? Prisma.sql`AND stock_checked_at IS NOT NULL` : Prisma.empty;
   // Включён BlackBox - задание выдаётся только после проверки покупателя
   const buyerFilter = (await buyerCheck.isActive()) ? Prisma.sql`AND buyer_checked_at IS NOT NULL` : Prisma.empty;
+  // Не выдаём задание с обязательным файлом тому, кто не сможет его прочитать.
+  const fileFilter = auth?.type === 'apiKey' && !hasScopes(auth.scopes, ['files:read'])
+    ? Prisma.sql`AND (ttn_mode = 'SUPPLIER_TTN'::ttn_mode OR NOT ttn_file_required)` : Prisma.empty;
   const claimToken = crypto.randomUUID();
 
   const rows = await prisma.$queryRaw<Array<{ id: number }>>`
@@ -328,6 +339,7 @@ export async function claimNext(dto: ClaimDto, auth: AuthContext | undefined) {
        SELECT id FROM orders
         WHERE task_status = 'NEW'::task_status
           AND auto_order = true
+          AND placement_uncertain = false
           AND supplier_id IS NOT NULL
           AND refused_at IS NULL
           AND data_issue IS NULL
@@ -344,6 +356,7 @@ export async function claimNext(dto: ClaimDto, auth: AuthContext | undefined) {
           -- Шаблону поставщика нужен логин кабинета, а он не задан - задания ждут (тикет поднимает watchdog)
           AND NOT EXISTS (SELECT 1 FROM supplies s WHERE s.id = orders.supplier_id AND ${MISSING_CREDENTIALS})
           ${supplierFilter}
+          ${fileFilter}
           ${stockFilter}
           ${buyerFilter}
         ORDER BY created_at ASC
@@ -355,7 +368,7 @@ export async function claimNext(dto: ClaimDto, auth: AuthContext | undefined) {
   const id = rows[0]?.id;
   if (!id) return null;
   await assignCommentVariant(id);
-  return { ...(await getById(id)), claimToken };
+  return { ...(await getById(id, false, false, auth)), claimToken };
 }
 
 /**
@@ -540,33 +553,38 @@ export async function reportPlacement(id: number, dto: PlacementResultDto, auth:
     const monitor = await monitorSettings(supplierId);
     const ttnWaitMs = monitor.hasTtnTemplate ? monitor.ttnWaitHours * 3_600_000 : env.TTN_TIMEOUT_MIN * 60_000;
     const now = Date.now();
-    const { count } = await prisma.order.updateMany({
-      where: { id, taskStatus: 'PROCESSING', ...owner },
-      data: {
-        taskStatus: next,
-        supplierOrderId: dto.supplierOrderId,
-        supplierId: dto.supplierId ?? undefined,
-        placedAt: new Date(now),
-        ttnDeadline: ttnKnown ? null : new Date(now + ttnWaitMs),
-        ttnWaitFrom: null,
-        nextTtnCheckAt: ttnKnown ? null : new Date(now + monitor.ttnCheckIntervalMin * 60_000),
-        nextStatusCheckAt: new Date(now + monitor.statusCheckIntervalMin * 60_000),
-        statusMonitorDone: false,
-        errorMessage: null,
-        failReason: null,
-        // TTN_RECEIVED - BAS дальше ставит ТТН на маркетплейс: отсчёт для alarmStaleMarketplace (heartbeat продлевает)
-        lockedAt: next === 'TTN_RECEIVED' ? new Date() : null,
-        // TODO(review): токен сохраняется в WAITING_TTN и TTN_RECEIVED - тот же поток BAS потом присылает ТТН
-        // и результат маркетплейса. Иначе /ttn по API-ключу при CLAIM_TOKEN_REQUIRED стал бы невозможен.
-        ...(next === 'COMPLETED' && release),
-        status: ttnKnown ? 'DELIVERING' : 'CONFIRMED'
-      }
+    const placedStatus = await settings.ownStatusId('ON_PLACED');
+    const { count } = await prisma.$transaction(async tx => {
+      const result = await tx.order.updateMany({
+        where: { id, taskStatus: 'PROCESSING', ...owner },
+        data: {
+          taskStatus: next,
+          supplierOrderId: dto.supplierOrderId,
+          supplierId: dto.supplierId ?? undefined,
+          placedAt: new Date(now),
+          ttnDeadline: ttnKnown ? null : new Date(now + ttnWaitMs),
+          ttnWaitFrom: null,
+          nextTtnCheckAt: ttnKnown ? null : new Date(now + monitor.ttnCheckIntervalMin * 60_000),
+          nextStatusCheckAt: new Date(now + monitor.statusCheckIntervalMin * 60_000),
+          statusMonitorDone: false,
+          errorMessage: null,
+          failReason: null,
+          // TTN_RECEIVED - BAS дальше ставит ТТН на маркетплейс: отсчёт для alarmStaleMarketplace (heartbeat продлевает)
+          lockedAt: next === 'TTN_RECEIVED' ? new Date() : null,
+          // TODO(review): токен сохраняется в WAITING_TTN и TTN_RECEIVED - тот же поток BAS потом присылает ТТН
+          // и результат маркетплейса. Иначе /ttn по API-ключу при CLAIM_TOKEN_REQUIRED стал бы невозможен.
+          ...(next === 'COMPLETED' && release),
+          status: ttnKnown ? 'DELIVERING' : 'CONFIRMED'
+        }
+      });
+      if (result.count) await crm.enqueueStatus(order, placedStatus, 'placed', tx);
+      return result;
     });
     if (!count) {
       // Повтор того же отчёта (BAS переслал запрос после таймаута) - отвечаем текущим состоянием
       const fresh = await findOrThrow(id);
       const sameOrder = (fresh.supplierOrderId ?? null) === (dto.supplierOrderId ?? null);
-      if (sameOrder && ['WAITING_TTN', 'TTN_RECEIVED', 'COMPLETED'].includes(fresh.taskStatus)) return getById(id);
+      if (sameOrder && ['WAITING_TTN', 'TTN_RECEIVED', 'COMPLETED'].includes(fresh.taskStatus)) return getById(id, false, false, auth);
       throw HttpError.conflict(fresh.taskStatus === 'PROCESSING' ? CLAIM_CONFLICT : `Задание в статусе ${fresh.taskStatus}, ожидался PROCESSING`);
     }
     if (dto.vars) await mergeBasVars(id, dto.vars);
@@ -574,26 +592,28 @@ export async function reportPlacement(id: number, dto: PlacementResultDto, auth:
     await attachScreenshots(id, [dto.screenshotKey]);
     if (dto.supplierOrderId) await flagDuplicateSupplierOrderId(id, supplierId, dto.supplierOrderId);
     await supplierHealth.onPlacementSucceeded(supplierId);
-    await crm.enqueueStatus(order, await settings.ownStatusId('ON_PLACED'), 'placed');
     // По базе товара «нигде не было», а поставщик оформил - звонить не нужно
     await calls.resolveAfterPlacement(prisma, id);
     await remindSupplierPayment(order, { ...((order.basVars as Record<string, unknown> | null) ?? {}), ...dto.vars });
-    return getById(id);
+    return getById(id, false, false, auth);
   }
 
   // Кнопку оформления уже нажали, а результат неясен - заказ мог создаться: никакого автоповтора.
   // Прервано вручную (ABORTED) - тоже: оператор остановил не для того, чтобы задание тут же взяли снова
   const aborted = dto.reason === 'ABORTED';
-  const canRetry = dto.retryable && !dto.submitted && !aborted && order.attempts < env.TASK_MAX_ATTEMPTS;
+  // При противоречивом отчёте приоритет у признаков фактического оформления.
+  const money = moneyFrom(dto);
+  const uncertain = Boolean(dto.submitted || dto.supplierOrderId?.trim() || money.charged);
+  const canRetry = dto.retryable && !uncertain && !aborted && order.attempts < env.TASK_MAX_ATTEMPTS;
   const { count } = await prisma.order.updateMany({
     where: { id, taskStatus: 'PROCESSING', ...owner },
     data: {
       taskStatus: canRetry ? 'NEW' : 'FAILED',
       // Повтор не сразу: иначе следующий claim моментально выдаёт задание снова (и при постоянной ошибке - по кругу)
       retryAt: canRetry ? retryAtFor(order.attempts) : null,
-      placementUncertain: dto.submitted,
-      errorMessage: dto.submitted
-        ? `Неизвестно, оформлен ли заказ у поставщика: ${dto.error}`
+      placementUncertain: uncertain,
+      errorMessage: uncertain
+        ? `Неизвестно, оформлен ли заказ у поставщика${dto.supplierOrderId ? ' (' + dto.supplierOrderId + ')' : ''}: ${dto.error}`
         : aborted
           ? `Прервано исполнителем: ${dto.error}`
           : dto.error,
@@ -608,7 +628,7 @@ export async function reportPlacement(id: number, dto: PlacementResultDto, auth:
   }
   if (dto.vars) await mergeBasVars(id, dto.vars);
   // Деньги могли списать и при неудаче (например, заказ создан, но номер не прочитан)
-  await applyMoney(id, dto.supplierId ?? order.supplierId, moneyFrom(dto));
+  await applyMoney(id, dto.supplierId ?? order.supplierId, money);
   await attachScreenshots(id, [dto.screenshotKey]);
 
   if (!canRetry) {
@@ -634,7 +654,7 @@ export async function reportPlacement(id: number, dto: PlacementResultDto, auth:
       screenshots: screenshotsFrom(dto)
     });
   }
-  return getById(id);
+  return getById(id, false, false, auth);
 }
 
 const ISSUE_LABEL = { OUT_OF_STOCK: 'нет в наличии', NOT_FOUND: 'не найден на сайте', PRICE_CHANGED: 'другая цена' } as const;
@@ -705,7 +725,7 @@ export async function reportUnavailable(id: number, dto: UnavailableDto, auth: A
     screenshots: screenshotsFrom(dto)
   });
   await attachScreenshots(id, [dto.screenshotKey]);
-  return getById(id);
+  return getById(id, false, false, auth);
 }
 
 /** ТТН получена от поставщика */
@@ -734,26 +754,31 @@ export async function setTtn(id: number, rawDto: TtnDto, auth: AuthContext | und
 
   // Ставить ТТН на маркетплейс нужно, только если отмечено в CRM
   const next: TaskStatus = order.setupTransportNumber ? 'TTN_RECEIVED' : 'COMPLETED';
-  const { count } = await prisma.order.updateMany({
-    where: { id, taskStatus: { in: allowed }, ...owner },
-    data: {
-      deliveryNumber: dto.deliveryNumber,
-      ttnFileUrl: dto.ttnFileUrl,
-      // Новая ТТН - старый PDF больше не актуален
-      ttnFileKey: dto.ttnFileKey ?? (ttnChanged ? null : undefined),
-      taskStatus: next,
-      ttnDeadline: null,
-      errorMessage: null,
-      status: 'DELIVERING',
-      // TTN_RECEIVED - отсчёт для alarmStaleMarketplace (heartbeat продлевает)
-      ...(next === 'TTN_RECEIVED' && { lockedAt: new Date() }),
-      ...(next === 'COMPLETED' && release)
-    }
+  const pending = ttnChanged ? await crm.prepareTtn(order, dto.deliveryNumber, dto.carrier) : null;
+  const { count } = await prisma.$transaction(async tx => {
+    const result = await tx.order.updateMany({
+      where: { id, taskStatus: { in: allowed }, deliveryNumber: order.deliveryNumber, ...owner },
+      data: {
+        deliveryNumber: dto.deliveryNumber,
+        ...(ttnChanged && ttnPdf.resetForNumber),
+        ...(dto.ttnFileUrl !== undefined && { ttnFileUrl: dto.ttnFileUrl }),
+        ...(dto.ttnFileKey && { ttnFileKey: dto.ttnFileKey, ttnPdfLastError: null, ttnPdfNextAt: null }),
+        taskStatus: next,
+        ttnDeadline: null,
+        errorMessage: null,
+        status: 'DELIVERING',
+        // TTN_RECEIVED - отсчёт для alarmStaleMarketplace (heartbeat продлевает)
+        ...(next === 'TTN_RECEIVED' && { lockedAt: new Date() }),
+        ...(next === 'COMPLETED' && release)
+      }
+    });
+    if (result.count && pending) await crm.enqueue(pending, tx);
+    return result;
   });
   if (!count) {
     const fresh = await findOrThrow(id);
     // Повтор того же отчёта
-    if (fresh.deliveryNumber === dto.deliveryNumber && ['TTN_RECEIVED', 'COMPLETED'].includes(fresh.taskStatus)) return getById(id);
+    if (fresh.deliveryNumber === dto.deliveryNumber && ['TTN_RECEIVED', 'COMPLETED'].includes(fresh.taskStatus)) return getById(id, false, false, auth);
     if (auth?.type === 'apiKey' && fresh.taskStatus === 'PROCESSING') {
       throw HttpError.conflict('Сначала отправьте результат размещения (POST /orders/:id/placement), затем ТТН');
     }
@@ -761,15 +786,11 @@ export async function setTtn(id: number, rawDto: TtnDto, auth: AuthContext | und
       allowed.includes(fresh.taskStatus) ? CLAIM_CONFLICT : `Нельзя установить ТТН в статусе ${fresh.taskStatus}`
     );
   }
-  // ТТН (и статус, если задан) - в заявку CRM
-  if (ttnChanged) {
-    await crm.enqueueTtn(order, dto.deliveryNumber, dto.carrier);
-  }
   // PDF ТТН забираем из SalesDrive, только если он нужен поставщику и BAS не прислал свой файл
   if (!dto.ttnFileKey && ttnChanged) {
     await ttnPdf.schedule(id);
   }
-  return getById(id);
+  return getById(id, false, false, auth);
 }
 
 /** Загрузка PDF ТТН в S3 и привязка к заданию (статус не меняется) */
@@ -785,11 +806,11 @@ export async function attachTtnFile(
   if (!(await prisma.order.count({ where: { id, ...owner } }))) throw HttpError.conflict(CLAIM_CONFLICT);
   const stored = await files.store({ ...file, kind: 'TTN', auth });
   const { count } = await prisma.order.updateMany({
-    where: { id, taskStatus: { not: 'CANCELED' }, ...owner },
-    data: { ttnFileKey: stored.key }
+    where: { id, taskStatus: { not: 'CANCELED' }, deliveryNumber: order.deliveryNumber, ...owner },
+    data: { ttnFileKey: stored.key, ttnPdfNextAt: null, ttnPdfLastError: null }
   });
   if (!count) throw HttpError.conflict(CLAIM_CONFLICT);
-  return { file: stored, order: await getById(id) };
+  return { file: stored, order: await getById(id, false, false, auth) };
 }
 
 /** Результат установки ТТН на маркетплейс */
@@ -811,7 +832,7 @@ export async function reportMarketplace(id: number, dto: MarketplaceResultDto, a
     const replay = dto.success
       ? fresh.taskStatus === 'COMPLETED'
       : fresh.taskStatus === 'FAILED' && fresh.failReason === 'MARKETPLACE_FAILED';
-    if (replay) return getById(id);
+    if (replay) return getById(id, false, false, auth);
     throw HttpError.conflict(fresh.taskStatus === 'TTN_RECEIVED' ? CLAIM_CONFLICT : `Задание в статусе ${fresh.taskStatus}, ожидался TTN_RECEIVED`);
   }
 
@@ -828,7 +849,7 @@ export async function reportMarketplace(id: number, dto: MarketplaceResultDto, a
     });
     await attachScreenshots(id, [dto.screenshotKey]);
   }
-  return getById(id);
+  return getById(id, false, false, auth);
 }
 
 // ---------------------------------------------------------------------------
@@ -868,12 +889,10 @@ export async function update(id: number, dto: UpdateOrderDto, actor?: OrderActor
     );
   }
   // «Вернуть в очередь» у задания, ждущего паузы автоповтора: снять паузу - выдать сразу (статус и так NEW)
-  if (dto.taskStatus === 'NEW' && order.taskStatus === 'NEW') {
-    if (order.retryAt) {
-      await prisma.order.updateMany({ where: { id, taskStatus: 'NEW' }, data: { retryAt: null } });
-    }
+  const resumeNew = dto.taskStatus === 'NEW' && order.taskStatus === 'NEW';
+  if (resumeNew) {
     const { taskStatus: _t, force: _f, confirmNoOrder: _c, ...rest } = dto;
-    if (!Object.keys(rest).length) return getById(id);
+    if (!Object.keys(rest).length && !order.retryAt && !order.placementUncertain) return getById(id);
     dto = rest;
   }
   const supplierChanged = dto.supplierId !== undefined && dto.supplierId !== order.supplierId;
@@ -886,13 +905,26 @@ export async function update(id: number, dto: UpdateOrderDto, actor?: OrderActor
     dto.ttnFileRequired !== undefined ||
     dto.ttnFileUrl !== undefined ||
     dto.skipTtnItemIds !== undefined;
+  const pending = ttnChanged && dto.deliveryNumber ? await crm.prepareTtn(order, dto.deliveryNumber) : null;
   let fieldsApplied = false;
 
   await prisma.$transaction(async tx => {
+    // После проверки риска дубля не допускаем смены попытки или ТТН до записи.
+    const snapshot = {
+      id, taskStatus: order.taskStatus, placedAt: order.placedAt, supplierOrderId: order.supplierOrderId,
+      placementUncertain: order.placementUncertain, deliveryNumber: order.deliveryNumber, supplierId: order.supplierId,
+      attempts: order.attempts, retryAt: order.retryAt
+    };
+    if (resumeNew && (order.retryAt || order.placementUncertain)) {
+      const { count } = await tx.order.updateMany({
+        where: snapshot, data: { retryAt: null, placementUncertain: false }
+      });
+      if (!count) throw HttpError.conflict('Задание уже изменилось - обновите страницу');
+    }
     // Смена статуса - атомарно, только из разрешённых
     if (dto.taskStatus) {
       const { count } = await tx.order.updateMany({
-        where: { id, taskStatus: { in: MANUAL_TRANSITIONS[dto.taskStatus] } },
+        where: { ...snapshot, AND: { taskStatus: { in: MANUAL_TRANSITIONS[dto.taskStatus] } } },
         data: {
           taskStatus: dto.taskStatus,
           ...release,
@@ -938,7 +970,7 @@ export async function update(id: number, dto: UpdateOrderDto, actor?: OrderActor
           : null;
       // Проверка статуса - уже после возможной смены статуса выше (в том же запросе)
       const { count } = await tx.order.updateMany({
-        where: { id, taskStatus: { notIn: LOCKED_STATUSES } },
+        where: { id, supplierId: order.supplierId, deliveryNumber: order.deliveryNumber, taskStatus: { notIn: LOCKED_STATUSES } },
         data: {
           ...(policy && policy),
           ...(dto.ttnMode !== undefined && { ttnMode: dto.ttnMode }),
@@ -948,8 +980,8 @@ export async function update(id: number, dto: UpdateOrderDto, actor?: OrderActor
           ...(supplierChanged && { supplierId: dto.supplierId, supplierManual: dto.supplierId !== null }),
           deliveryNumber: dto.deliveryNumber,
           // Новая ТТН - старый PDF больше не актуален
-          ...(ttnChanged && { ttnFileKey: null }),
-          ttnFileUrl: dto.ttnFileUrl
+          ...(ttnChanged && ttnPdf.resetForNumber),
+          ...(dto.ttnFileUrl !== undefined && { ttnFileUrl: dto.ttnFileUrl })
         }
       });
       if (!count) {
@@ -957,6 +989,7 @@ export async function update(id: number, dto: UpdateOrderDto, actor?: OrderActor
           'Задание сейчас в работе у исполнителя - изменить поставщика/ТТН нельзя. Дождитесь результата или снимите задание после него'
         );
       }
+      if (pending) await crm.enqueue(pending, tx);
       fieldsApplied = true;
       if (dto.skipTtnItemIds) {
         await tx.orderItem.updateMany({ where: { orderId: id }, data: { skipTtn: false } });
@@ -985,10 +1018,6 @@ export async function update(id: number, dto: UpdateOrderDto, actor?: OrderActor
     await tickets.resolveByKey(reasonTicketKey(id, 'SUPPLIER_CHOICE'));
   }
   if (fieldsApplied) {
-    // ТТН сменили из панели - как в setTtn: в CRM и PDF заново
-    if (ttnChanged && dto.deliveryNumber) {
-      await crm.enqueueTtn(order, dto.deliveryNumber);
-    }
     if (supplierChanged || ttnChanged || dto.ttnMode !== undefined || dto.ttnFileRequired !== undefined) {
       // Мог стать нужен PDF ТТН
       await ttnPdf.schedule(id);
@@ -1160,7 +1189,7 @@ export async function failTtnTimeouts() {
     // Срок - с момента оформления или с последнего «Снова ждать ТТН»
     const waited = waitText(o.ttnWaitFrom ?? o.placedAt, o.ttnDeadline);
     const { count } = await prisma.order.updateMany({
-      where: { id: o.id, taskStatus: 'WAITING_TTN' },
+      where: { id: o.id, taskStatus: 'WAITING_TTN', ttnDeadline: o.ttnDeadline, placedAt: o.placedAt },
       data: {
         taskStatus: 'FAILED',
         failReason: 'TTN_TIMEOUT',

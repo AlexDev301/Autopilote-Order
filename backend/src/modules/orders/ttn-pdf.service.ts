@@ -15,6 +15,11 @@ import { HttpError } from '@/shared/errors/http-error';
 // Скачиваем, проверяем, что это PDF, и кладём в S3 (kind=TTN) - ссылка уходит BAS в ttnFileDownloadUrl.
 // Только для заданий «отправка по нашей ТТН» с требованием файла (ttnMode=OWN_TTN, ttnFileRequired).
 
+// Сбрасываем только привязку и состояние загрузки. Сам файл в S3 и его запись остаются.
+export const resetForNumber = {
+  ttnFileKey: null, ttnFileUrl: null, ttnPdfNextAt: null, ttnPdfLastError: null, ttnPdfAttempts: 0
+} as const;
+
 const MAX_PDF_BYTES = 20 * 1024 * 1024;
 /** Код страницы Новой почты в SalesDrive - по умолчанию для {delivery_code} */
 export const NP_PDF_CODE = 'nova-poshta';
@@ -131,6 +136,8 @@ export async function fetchForOrder(orderId: number, opts: { force?: boolean } =
       deliveryProvider: true,
       ttnFileKey: true,
       ttnPdfAttempts: true,
+      ttnPdfNextAt: true,
+      ttnFileUrl: true,
       ttnMode: true,
       ttnFileRequired: true,
       deliveryMethod: { select: { ttnPdfUrl: true, ttnPdfCode: true } }
@@ -145,14 +152,21 @@ export async function fetchForOrder(orderId: number, opts: { force?: boolean } =
   if (!opts.force && order.ttnFileKey) return { status: 'exists' as const, key: order.ttnFileKey };
   if (!template) throw HttpError.conflict(NO_URL);
 
+  const snapshot = {
+    id: order.id, deliveryNumber: order.deliveryNumber, ttnFileKey: order.ttnFileKey, ttnFileUrl: order.ttnFileUrl,
+    ttnPdfNextAt: order.ttnPdfNextAt, ttnPdfAttempts: order.ttnPdfAttempts,
+    ttnMode: order.ttnMode, ttnFileRequired: order.ttnFileRequired
+  };
   // Захват скачивания: один процесс за раз (сразу после установки ТТН и повтор из watchdog не пересекутся)
   if (!opts.force) {
     const now = new Date();
+    const lease = new Date(now.getTime() + 5 * 60_000);
     const { count } = await prisma.order.updateMany({
-      where: { id: order.id, ttnPdfNextAt: { lte: now } },
-      data: { ttnPdfNextAt: new Date(now.getTime() + 5 * 60_000) }
+      where: { ...snapshot, AND: { ttnPdfNextAt: { lte: now } } },
+      data: { ttnPdfNextAt: lease }
     });
     if (!count) return { status: 'busy' as const };
+    snapshot.ttnPdfNextAt = lease;
   }
 
   const ttn = order.deliveryNumber;
@@ -161,7 +175,7 @@ export async function fetchForOrder(orderId: number, opts: { force?: boolean } =
     const stored = await files.store({ buffer: pdf, originalName: `TTN-${ttn}.pdf`, kind: 'TTN' });
     // Если пока качали, ТТН у задания сменили - не привязываем чужой файл
     const { count } = await prisma.order.updateMany({
-      where: { id: order.id, deliveryNumber: ttn },
+      where: snapshot,
       data: { ttnFileKey: stored.key, ttnPdfNextAt: null, ttnPdfLastError: null, ttnPdfAttempts: order.ttnPdfAttempts + 1 }
     });
     return { status: count ? ('saved' as const) : ('stale' as const), key: stored.key, file: stored };
@@ -169,14 +183,15 @@ export async function fetchForOrder(orderId: number, opts: { force?: boolean } =
     const message = err instanceof Error ? err.message : String(err);
     const attempts = order.ttnPdfAttempts + 1;
     const giveUp = attempts >= env.SALESDRIVE_TTN_PDF_MAX_ATTEMPTS;
-    await prisma.order.update({
-      where: { id: order.id },
+    const { count } = await prisma.order.updateMany({
+      where: snapshot,
       data: {
         ttnPdfAttempts: attempts,
         ttnPdfLastError: message.slice(0, 1000),
         ttnPdfNextAt: giveUp ? null : new Date(Date.now() + backoffMs(attempts))
       }
     });
+    if (!count) return { status: 'stale' as const };
     if (giveUp) {
       await tickets.raise({
         title: `Не удалось скачать PDF ТТН ${ttn} (CRM #${order.originalId})`,
@@ -210,18 +225,21 @@ export async function schedule(orderId: number) {
     }
   });
   if (!order?.deliveryNumber || order.ttnFileKey || order.ttnMode !== 'OWN_TTN' || !order.ttnFileRequired) return;
+  const where = { id: orderId, deliveryNumber: order.deliveryNumber, ttnFileKey: null,
+    ttnMode: order.ttnMode, ttnFileRequired: true };
   if (!pdfUrlTemplateFor(order)) {
-    await prisma.order.update({
-      where: { id: orderId },
+    await prisma.order.updateMany({
+      where,
       data: { ttnPdfLastError: `${NO_URL} - загрузите файл вручную` }
     });
     return;
   }
   // Попытка доступна сразу: её захватит либо немедленный запуск ниже, либо watchdog (захват атомарный)
-  await prisma.order.update({
-    where: { id: orderId },
+  const { count } = await prisma.order.updateMany({
+    where,
     data: { ttnPdfAttempts: 0, ttnPdfNextAt: new Date(), ttnPdfLastError: null }
   });
+  if (!count) return;
   // Пробуем сразу, не задерживая ответ BAS
   setImmediate(() => {
     fetchForOrder(orderId).catch(err => console.error('[ttn-pdf] immediate fetch failed', err));

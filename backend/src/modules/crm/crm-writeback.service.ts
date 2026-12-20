@@ -53,17 +53,16 @@ export function enqueueStatus(
 }
 
 /** ТТН в заявку: data.<служба>.ttn (+ статус, если задан) - одним запросом */
-export async function enqueueTtn(
+export async function prepareTtn(
   order: { id: number; originalId: string; deliveryProvider: string | null },
   ttn: string,
-  carrier?: sd.Carrier,
-  db: Db = prisma
+  carrier?: sd.Carrier
 ) {
   const data: Record<string, unknown> = {};
   if (env.SALESDRIVE_PUSH_TTN) data[carrier ?? sd.carrierFromProvider(order.deliveryProvider)] = { ttn };
   const onTtn = await settings.ownStatusId('ON_TTN');
   if (onTtn) data.statusId = onTtn;
-  return enqueue({ orderId: order.id, crmId: order.originalId, kind: 'TTN', data }, db);
+  return { orderId: order.id, crmId: order.originalId, kind: 'TTN', data };
 }
 
 // ---------------------------------------------------------------------------
@@ -198,10 +197,13 @@ export async function retry(id: number) {
   const row = await prisma.crmOutbox.findUnique({ where: { id } });
   if (!row) throw HttpError.notFound('Outbox item not found');
   if (row.status === 'SENT') throw HttpError.conflict('Уже отправлено');
-  return prisma.crmOutbox.update({
-    where: { id },
+  // В PENDING запись может уже отправляться. Не сбрасывать блокировку воркера.
+  const [retried] = await prisma.crmOutbox.updateManyAndReturn({
+    where: { id, status: 'FAILED' },
     data: { status: 'PENDING', nextAttemptAt: new Date(), attempts: 0 }
   });
+  if (!retried) throw HttpError.conflict('Запись уже в очереди или отправлена');
+  return retried;
 }
 
 /**

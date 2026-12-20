@@ -360,7 +360,7 @@ const actorName = (a: DecisionActor) => (a?.username ? `user:${a.username}` : 'u
  */
 export async function decide(
   id: number,
-  dto: { source: FulfillmentSource; deliveryNumber?: string | null },
+  dto: { source: FulfillmentSource; deliveryNumber?: string | null; confirmNoOrder?: boolean },
   actor: DecisionActor
 ) {
   const order = await prisma.order.findUnique({
@@ -371,20 +371,26 @@ export async function decide(
       taskStatus: true,
       supplierOrderId: true,
       placedAt: true,
+      placementUncertain: true,
       deliveryProvider: true,
       deliveryNumber: true,
       decisionReasons: true
     }
   });
   if (!order) throw HttpError.notFound('Задание не найдено');
+  if (order.placementUncertain && !dto.confirmNoOrder) {
+    throw HttpError.conflict('Проверьте кабинет поставщика и подтвердите в панели, что заказа нет. Иначе возможна двойная отправка');
+  }
+  const snapshot = { id, taskStatus: order.taskStatus, placementUncertain: order.placementUncertain,
+    deliveryNumber: order.deliveryNumber, decisionReasons: { equals: order.decisionReasons } };
   // Решение снимает причины ожидания (склад и BlackBox): оператор видел обе
-  const decided = { fulfillment: dto.source, decidedBy: actorName(actor), decidedAt: new Date(), decisionReasons: [] as string[] };
+  const decided = { placementUncertain: false, fulfillment: dto.source, decidedBy: actorName(actor), decidedAt: new Date(), decisionReasons: [] as string[] };
 
   if (dto.source === 'SUPPLIER') {
     // Поставщик ещё не выбран (товары у разных) - «от поставщика» снимает только склад / BlackBox, задание ждёт выбора
     const choice = order.decisionReasons.includes('SUPPLIER_CHOICE');
     const { count } = await prisma.order.updateMany({
-      where: { id, taskStatus: { in: ['AWAITING_DECISION', 'OWN_STOCK'] } },
+      where: { ...snapshot, AND: { taskStatus: { in: ['AWAITING_DECISION', 'OWN_STOCK'] } } },
       // stockCheckedAt остаётся: проверка пройдена, задание можно выдавать BAS
       data: {
         ...decided,
@@ -404,23 +410,26 @@ export async function decide(
       );
     }
     const ttn = dto.deliveryNumber?.trim() || null;
-    const { count } = await prisma.order.updateMany({
-      where: { id, taskStatus: { in: ['AWAITING_DECISION', 'NEW', 'FAILED', 'CANCELED'] }, supplierOrderId: null, placedAt: null },
-      data: {
-        ...decided,
-        taskStatus: 'OWN_STOCK',
-        lockedBy: null,
-        lockedAt: null,
-        claimToken: null,
-        errorMessage: null,
-        failReason: null,
-        canceledBy: null,
-        ...(ttn && { deliveryNumber: ttn, ttnFileKey: null })
-      }
+    const pending = ttn && ttn !== order.deliveryNumber ? await crm.prepareTtn(order, ttn) : null;
+    const { count } = await prisma.$transaction(async tx => {
+      const result = await tx.order.updateMany({
+        where: { ...snapshot, AND: { taskStatus: { in: ['AWAITING_DECISION', 'NEW', 'FAILED', 'CANCELED'] } }, supplierOrderId: null, placedAt: null },
+        data: {
+          ...decided,
+          taskStatus: 'OWN_STOCK',
+          lockedBy: null,
+          lockedAt: null,
+          claimToken: null,
+          errorMessage: null,
+          failReason: null,
+          canceledBy: null,
+          ...(ttn && ttn !== order.deliveryNumber && { deliveryNumber: ttn, ...ttnPdf.resetForNumber })
+        }
+      });
+      if (result.count && pending) await crm.enqueue(pending, tx);
+      return result;
     });
     if (!count) throw HttpError.conflict(`Нельзя отправить со склада задание в статусе ${order.taskStatus}`);
-    // ТТН указали сразу - пишем в заявку CRM (как при вводе ТТН из панели)
-    if (ttn && ttn !== order.deliveryNumber) await crm.enqueueTtn(order, ttn);
   }
   await tickets.resolveByKey(stockTicketKey(id));
   await tickets.resolveByKey(reasonTicketKey(id, 'BUYER_RISK'));

@@ -256,7 +256,7 @@ PATCH принимает `name`, `description`, `scopes`, `allowedIps`, `rateLim
 | POST | `/orders/:id/ttn` | scope:orders:write | **Исполнитель:** ТТН поставщика |
 | POST | `/orders/:id/ttn-file` | scope:orders:write + files:write | загрузить PDF ТТН (multipart, поле `file`) |
 | GET | `/orders/:id/ttn-file` | scope:orders:read + files:read | 302 на PDF ТТН (или `{ "url": … }`) |
-| POST | `/orders/:id/ttn-file/fetch` | scope:orders:write | скачать PDF ТТН из SalesDrive заново |
+| POST | `/orders/:id/ttn-file/fetch` | scope:orders:write + files:read | скачать PDF ТТН из SalesDrive заново |
 | POST | `/orders/:id/marketplace` | scope:orders:write | **Исполнитель:** результат установки ТТН на маркетплейс |
 | POST | `/orders/:id/template-mismatch` | scope:orders:write + tickets:write | **Исполнитель:** сайт поставщика изменился → тикет |
 | PATCH | `/orders/:id` | user | ручное управление заданием |
@@ -508,6 +508,8 @@ PATCH принимает `name`, `description`, `scopes`, `allowedIps`, `rateLim
 («не получена за 72 ч»), а не всегда `TTN_TIMEOUT_MIN`.
 
 ### POST `/orders/:id/decision` - откуда отправка (панель)
+
+Если `placementUncertain=true`, сначала проверьте кабинет поставщика. Только при отсутствии заказа передайте `confirmNoOrder: true`. Без подтверждения сервис вернёт 409 при выборе склада или поставщика.
 
 Задание в `AWAITING_DECISION`: товар есть на нашем складе (база товаров) и/или покупатель в чёрном списке BlackBox - причины в `decisionReasons`. Решение снимает все причины, кроме `SUPPLIER_CHOICE`.
 
@@ -978,6 +980,8 @@ POST /orders/:id/marketplace            только если TTN_RECEIVED («А
 ---
 
 ## 13. Файлы - `/files`
+
+Для доступа к PDF в карточке, списке и плане API-ключу нужно право `files:read`. Без него ссылки и ключ файла в карточке равны `null`, а выдача пропускает задания с обязательным PDF. Поле `checkToken` приходит только в ответе на выдачу проверки.
 
 Файлы хранятся в S3; наружу отдаются подписанные ссылки.
 

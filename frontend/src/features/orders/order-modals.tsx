@@ -436,21 +436,30 @@ function PlanView({ orderId }: { orderId: number }) {
 function OwnStockForm({ order, onClose }: { order: Order; onClose: () => void }) {
   const { decide } = useOrderMutations(order.id);
   const form = useForm({
-    initialValues: { deliveryNumber: '' },
+    initialValues: { deliveryNumber: '', confirmNoOrder: false },
     validate: { deliveryNumber: v => (v.trim() && v.trim().length < 5 ? 'Номер ТТН: минимум 5 символов' : null) }
   });
 
   return (
     <form
       onSubmit={form.onSubmit(v =>
-        decide.mutate({ source: 'OWN_STOCK', deliveryNumber: v.deliveryNumber.trim() || null }, { onSuccess: onClose })
+        decide.mutate(
+          { source: 'OWN_STOCK', deliveryNumber: v.deliveryNumber.trim() || null, confirmNoOrder: v.confirmNoOrder },
+          { onSuccess: onClose }
+        )
       )}
     >
       <Stack gap="sm">
         <Text size="sm">
-          Заказ <b>#{order.originalId}</b> отправите со своего склада. Исполнитель его не получит, поставщику ничего не
-          уйдёт.
+          Заказ <b>#{order.originalId}</b> отправите со своего склада. Исполнитель не получит новое задание.
         </Text>
+        {order.placementUncertain && (
+          <Alert color="red" title="Возможна двойная отправка">
+            <Text size="sm" mb="sm">Проверьте заказы в кабинете поставщика по телефону покупателя и времени попытки.</Text>
+            <Checkbox label="Я проверил кабинет поставщика. Этого заказа там нет" required
+              {...form.getInputProps('confirmNoOrder', { type: 'checkbox' })} />
+          </Alert>
+        )}
         <TextInput
           label="ТТН"
           description="Необязательно: можно указать позже здесь или в CRM. Указанная ТТН запишется в заявку CRM"
@@ -463,7 +472,8 @@ function OwnStockForm({ order, onClose }: { order: Order; onClose: () => void })
           <Button variant="default" onClick={onClose}>
             Отмена
           </Button>
-          <Button type="submit" color="orange" loading={decide.isPending}>
+          <Button type="submit" color="orange" loading={decide.isPending}
+            disabled={order.placementUncertain && !form.values.confirmNoOrder}>
             Отправить со склада
           </Button>
         </Group>

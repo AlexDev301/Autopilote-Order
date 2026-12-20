@@ -66,13 +66,18 @@ function AwaitingDecision({ order }: { order: Order }) {
       title: hasBuyer ? 'Отправить, несмотря на BlackBox?' : 'Отправка от поставщика',
       children: (
         <Text size="sm">
+          {order.placementUncertain && (
+            <Text component="span" display="block" c="red" fw={600} mb="sm">
+              Проверьте кабинет поставщика. Подтверждайте только если заказа там нет.
+            </Text>
+          )}
           Задание уйдёт исполнителю: заказ оформится у поставщика{order.supplier ? ` «${order.supplier.name}»` : ''},
           как обычно.
           {hasBuyer && ' Риск невыкупа остаётся - при необходимости запросите предоплату у покупателя в CRM.'}
         </Text>
       ),
-      labels: { confirm: hasBuyer ? 'Всё равно отправить' : 'Передать поставщику', cancel: 'Отмена' },
-      onConfirm: () => decide.mutate({ source: 'SUPPLIER' })
+      labels: { confirm: order.placementUncertain ? 'Проверил, заказа нет. Передать поставщику' : hasBuyer ? 'Всё равно отправить' : 'Передать поставщику', cancel: 'Отмена' },
+      onConfirm: () => decide.mutate({ source: 'SUPPLIER', confirmNoOrder: order.placementUncertain })
     });
 
   return (
@@ -369,12 +374,17 @@ function OwnStock({ order }: { order: Order }) {
       title: 'Передать поставщику?',
       children: (
         <Text size="sm">
+          {order.placementUncertain && (
+            <Text component="span" display="block" c="red" fw={600} mb="sm">
+              Проверьте кабинет поставщика. Подтверждайте только если заказа там нет.
+            </Text>
+          )}
           Задание вернётся в очередь исполнителя, заказ оформится у поставщика.
           {order.deliveryNumber && ` ТТН ${order.deliveryNumber} останется в задании - если она не нужна, уберите её.`}
         </Text>
       ),
-      labels: { confirm: 'Передать поставщику', cancel: 'Отмена' },
-      onConfirm: () => decide.mutate({ source: 'SUPPLIER' })
+      labels: { confirm: order.placementUncertain ? 'Проверил, заказа нет. Передать поставщику' : 'Передать поставщику', cancel: 'Отмена' },
+      onConfirm: () => decide.mutate({ source: 'SUPPLIER', confirmNoOrder: order.placementUncertain })
     });
 
   return (

@@ -47,7 +47,7 @@ ordersRouter.post('/:id/heartbeat', work, validate({ params: itemIdParamsSchema,
 ordersRouter.post('/:id/unavailable', work, validate({ params: itemIdParamsSchema, body: unavailableSchema }), c.unavailable);
 ordersRouter.post('/:id/ttn', work, validate({ params: itemIdParamsSchema, body: ttnSchema }), c.setTtn);
 // PDF ТТН: скачать заново из SalesDrive / получить ссылку
-ordersRouter.post('/:id/ttn-file/fetch', work, validate({ params: itemIdParamsSchema }), c.fetchTtnPdf);
+ordersRouter.post('/:id/ttn-file/fetch', authenticate({ scopes: ['orders:write', 'files:read'] }), validate({ params: itemIdParamsSchema }), c.fetchTtnPdf);
 ordersRouter.get(
   '/:id/ttn-file',
   authenticate({ scopes: ['orders:read', 'files:read'] }),

@@ -141,7 +141,7 @@ function OrderView({ order }: { order: Order }) {
               Снова ждать ТТН
             </Button>
           )}
-          {order.taskStatus === 'NEW' && order.retryAt && new Date(order.retryAt) > new Date() && (
+          {order.taskStatus === 'NEW' && !order.placementUncertain && order.retryAt && new Date(order.retryAt) > new Date() && (
             <Button
               leftSection={<IconRotateClockwise size={16} />}
               loading={retryNow.isPending}
@@ -150,7 +150,7 @@ function OrderView({ order }: { order: Order }) {
               Повторить сейчас
             </Button>
           )}
-          {RETRYABLE.has(order.taskStatus) && (
+          {(RETRYABLE.has(order.taskStatus) || (order.taskStatus === 'NEW' && order.placementUncertain)) && (
             <Button leftSection={<IconRotateClockwise size={16} />} onClick={() => orderModals.retry(order)}>
               Повторить
             </Button>

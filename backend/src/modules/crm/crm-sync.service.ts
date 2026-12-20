@@ -354,6 +354,7 @@ export async function upsertOrder(
     const [fresh] = await tx.$queryRaw<
       Array<{
         task_status: string;
+        crm_updated_at: Date | null;
         canceled_by: string | null;
         delivery_number: string | null;
         supplier_id: number | null;
@@ -362,9 +363,15 @@ export async function upsertOrder(
         crm_supplier_ttn: boolean;
         recipient_phone_hash: string | null;
       }>
-    >`SELECT task_status::text AS task_status, canceled_by, delivery_number, supplier_id, ttn_file_key, supplier_manual, crm_supplier_ttn,
+    >`SELECT task_status::text AS task_status, crm_updated_at, canceled_by, delivery_number, supplier_id, ttn_file_key, supplier_manual, crm_supplier_ttn,
              recipient_phone_hash
         FROM orders WHERE id = ${existing.id} FOR UPDATE`;
+    // Запросы ручного обновления и фонового опроса могут завершиться в обратном порядке.
+    // force позволяет перечитать ту же версию, но не откатиться к более ранней.
+    if (o.updateAt && fresh?.crm_updated_at) {
+      const delta = o.updateAt.getTime() - fresh.crm_updated_at.getTime();
+      if (delta < 0 || (delta === 0 && !opts.force)) return { outcome: 'unchanged' as const };
+    }
     const current = fresh!.task_status as TaskStatus;
 
     // Самовосстановление: если в CRM нет нашего ID (запись потерялась/стёрли вручную) - пишем снова
@@ -419,7 +426,7 @@ export async function upsertOrder(
         ...(returnedFromCrm && stockCheck.isEnabled() && STOCK_RECHECK),
         ...((returnedFromCrm || phoneChanged) && bbActive && buyerCheck.BUYER_RECHECK),
         // Новая ТТН в CRM - старый PDF больше не актуален
-        ...(ttnChanged && { deliveryNumber: crmTtn, ttnFileKey: null })
+        ...(ttnChanged && { deliveryNumber: crmTtn, ...ttnPdf.resetForNumber })
       }
     });
     await healTaskId();

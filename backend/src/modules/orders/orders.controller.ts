@@ -49,7 +49,7 @@ const includeRaw = (req: Parameters<RequestHandler>[0]) => {
 
 export const list: RequestHandler = async (req, res) => {
   const q = req.validated.query as ListOrdersQuery;
-  res.json(await ordersService.list({ ...q, includeRaw: includeRaw(req) }));
+  res.json(await ordersService.list({ ...q, includeRaw: includeRaw(req) }, req.auth));
 };
 
 export const stats: RequestHandler = async (_req, res) => {
@@ -57,12 +57,12 @@ export const stats: RequestHandler = async (_req, res) => {
 };
 
 export const getById: RequestHandler = async (req, res) => {
-  res.json(await ordersService.getById(id(req), includeRaw(req), req.auth?.type === 'user'));
+  res.json(await ordersService.getById(id(req), includeRaw(req), req.auth?.type === 'user', req.auth));
 };
 
 export const getByCrmId: RequestHandler = async (req, res) => {
   const { crmId } = req.validated.params as { crmId: string };
-  res.json(await ordersService.getByCrmId(crmId, includeRaw(req), req.auth?.type === 'user'));
+  res.json(await ordersService.getByCrmId(crmId, includeRaw(req), req.auth?.type === 'user', req.auth));
 };
 
 export const claim: RequestHandler = async (req, res) => {

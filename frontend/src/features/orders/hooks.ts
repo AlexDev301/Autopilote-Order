@@ -58,6 +58,10 @@ export function useOrderMutations(orderId: number) {
 
   const fetchTtnFile = useMutation({
     mutationFn: () => ordersApi.fetchTtnFile(orderId),
+    // Бэкенд сохраняет причину и счётчик даже при ответе 400. Обновляем карточку и после ошибки.
+    onError: () => {
+      void queryClient.invalidateQueries({ queryKey: qk.orders.detail(orderId) });
+    },
     onSuccess,
     meta: { successMessage: 'PDF ТТН загружен' }
   });

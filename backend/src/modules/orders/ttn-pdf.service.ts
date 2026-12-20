@@ -63,22 +63,32 @@ function npMarkingUrl(ttn: string, account: 1 | 2) {
 // Оба адреса НП входят в одну попытку. Меняем только стандартный путь SalesDrive,
 // не затрагивая другие службы, внешние сайты и произвольные шаблоны.
 export async function downloadTtnPdf(ttn: string, template?: string): Promise<Buffer> {
-  const primary = ttnPdfUrl(ttn, template);
-  if (primary !== npMarkingUrl(ttn, 1)) return downloadPdfAt(primary);
+  const configured = ttnPdfUrl(ttn, template);
+  const primary = npMarkingUrl(ttn, 2);
+  const fallback = npMarkingUrl(ttn, 1);
+  // Оба варианта шаблона НП дают один и тот же порядок запросов. Другие формы
+  // и домены используют свой адрес без подмены.
+  const candidate = new URL(configured);
+  candidate.hash = '';
+  if (!candidate.pathname.endsWith('/')) candidate.pathname += '/';
+  if (candidate.href !== new URL(primary).href && candidate.href !== new URL(fallback).href) {
+    return downloadPdfAt(configured);
+  }
 
   try {
-    return await downloadPdfAt(primary, AbortSignal.timeout(30_000));
+    return await downloadPdfAt(primary, true);
   } catch (first) {
     try {
-      return await downloadPdfAt(npMarkingUrl(ttn, 2), AbortSignal.timeout(30_000));
+      return await downloadPdfAt(fallback, true);
     } catch (second) {
       const reason = (e: unknown) => (e instanceof Error ? e.message : String(e)).slice(0, 440);
-      throw new Error(`Новая почта /1/ — ${reason(first)}. /2/ — ${reason(second)}`);
+      throw new Error(`Новая почта /2/ — ${reason(first)}. /1/ — ${reason(second)}`);
     }
   }
 }
 
-async function downloadPdfAt(url: string, deadline?: AbortSignal): Promise<Buffer> {
+async function downloadPdfAt(url: string, npMarking = false): Promise<Buffer> {
+  const deadline = npMarking ? AbortSignal.timeout(30_000) : undefined;
   const allowedOrigin = new URL(env.SALESDRIVE_URL).origin;
   // Ключ API - только на адрес SalesDrive: ссылка способа доставки может вести на другой сайт
   const apiKey = env.SALESDRIVE_TTN_PDF_SEND_API_KEY && new URL(url).origin === allowedOrigin ? env.SALESDRIVE_API_KEY : undefined;
@@ -139,8 +149,16 @@ async function downloadPdfAt(url: string, deadline?: AbortSignal): Promise<Buffe
   const buf = Buffer.concat(chunks);
   if (buf.subarray(0, 5).toString('latin1') !== '%PDF-') {
     const type = res.headers.get('content-type') ?? 'unknown';
-    const hint = type.includes('html') ? ' - пришла HTML-страница (ТТН ещё не создана или нужна авторизация)' : '';
-    throw new Error(`Ответ не PDF (${type})${hint}`);
+    if (type.toLowerCase().includes('html')) {
+      // Не включаем содержимое страницы, параметры URL или секреты в ошибки и тикеты.
+      const sample = buf.subarray(0, 64 * 1024).toString('utf8');
+      const passwordField = /<input\b[^<>]*\stype\s*=\s*["']?password\b/i.test(sample);
+      const hint = passwordField ? 'HTML с полем пароля, проверьте авторизацию' : 'HTML-страница вместо файла';
+      const key = apiKey ? 'отправлен' : 'не отправлен';
+      const route = npMarking ? '' : '. Проверена одна ссылка, проверьте шаблон PDF способа доставки';
+      throw new Error(`Ответ не PDF (HTTP ${res.status}). ${hint}. X-Api-Key ${key}${route}`);
+    }
+    throw new Error(`Ответ не PDF (${type})`);
   }
   return buf;
 }
@@ -223,7 +241,7 @@ export async function fetchForOrder(orderId: number, opts: { force?: boolean } =
     if (giveUp) {
       await tickets.raise({
         title: `Не удалось скачать PDF ТТН ${ttn} (CRM #${order.originalId})`,
-        message: `${message}\nСсылка: ${ttnPdfUrl(ttn, template)}\nПопыток: ${attempts}`,
+        message: `${message}\nСсылка из настроек: ${ttnPdfUrl(ttn, template)}\nПопыток: ${attempts}`,
         source: 'BACKEND',
         severity: 'MEDIUM',
         orderId: order.id,

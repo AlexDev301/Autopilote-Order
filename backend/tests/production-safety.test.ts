@@ -119,9 +119,25 @@ describe.skipIf(!HAS_TEST_DB)('Защита заказов при повторе
     const store = vi.spyOn(files, 'store').mockResolvedValue({ key: 'reserve.pdf' } as never);
     expect((await pdf.fetchForOrder(o.id, { force })).status).toBe('saved');
     expect(get).toHaveBeenCalledTimes(2);
+    expect(get.mock.calls.map(([url]) => new URL(String(url)).pathname)).toEqual([
+      `/nova-poshta/print-marking/${A}/2/`, `/nova-poshta/print-marking/${A}/1/`
+    ]);
     expect(store).toHaveBeenCalledTimes(1);
     expect(store).toHaveBeenCalledWith({ buffer: Buffer.from('%PDF-1.4 reserve'), kind: 'TTN', originalName: `TTN-${A}.pdf` });
     expect(await row(o.id)).toMatchObject({ ttnFileKey: 'reserve.pdf', ttnPdfAttempts: 1, ttnPdfLastError: null, ttnPdfNextAt: null });
+  });
+
+  it('НП — ручной запрос после исчерпания попыток заново проверяет адреса и очищает ошибку PDF', async () => {
+    const o = await make({ deliveryNumber: A, deliveryProvider: 'novaposhta', taskStatus: 'FAILED',
+      ttnMode: 'OWN_TTN', ttnFileRequired: true, ttnPdfAttempts: 50, ttnPdfNextAt: null, ttnPdfLastError: 'old' });
+    vi.spyOn(s3, 'isS3Configured').mockReturnValue(true);
+    const get = vi.fn<typeof fetch>().mockResolvedValueOnce(new Response('<html>', {headers: {'content-type':'text/html'}}))
+      .mockResolvedValueOnce(new Response('%PDF-1.4 example'));
+    vi.stubGlobal('fetch', get);
+    vi.spyOn(files, 'store').mockResolvedValue({ key: 'new.pdf' } as never);
+    expect((await pdf.fetchForOrder(o.id, { force: true })).status).toBe('saved');
+    expect(get).toHaveBeenCalledTimes(2);
+    expect(await row(o.id)).toMatchObject({ taskStatus: 'FAILED', ttnFileKey: 'new.pdf', ttnPdfLastError: null, ttnPdfNextAt: null });
   });
 
   it('НП — ошибка обоих адресов планирует один повтор и не перезаписывает файл', async () => {

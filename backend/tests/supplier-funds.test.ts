@@ -4,6 +4,8 @@ import { HAS_TEST_DB } from './setup';
 const { prisma } = await import('@/lib/prisma');
 const orders = await import('@/modules/orders/orders.service');
 const suppliers = await import('@/modules/suppliers/suppliers.service');
+const { appEvents } = await import('@/lib/events');
+const { syncBalanceAlerts } = await import('@/modules/suppliers/balance-alert');
 const { alarmBalance } = await import('@/modules/suppliers/balance-gate');
 const { claimProbe, reportProbe } = await import('@/modules/suppliers/balance-probe');
 const templates = await import('@/modules/templates/templates.service');
@@ -180,5 +182,93 @@ describe.skipIf(!HAS_TEST_DB)('Контроль средств поставщи�
     await expect(reportProbe(3, s.id, p.token, '0')).rejects.toMatchObject({ status: 409 });
     await suppliers.update(s.id, { trackBalance: false });
     expect(await claimProbe(3)).toBeNull();
+  });
+  it('порог включается на точной границе, закрытие вручную и параллельные проверки не дублируют оповещение', async () => {
+    const s = await supplier(1000.01);
+    const dedupeKey = `supplier:${s.id}:low-balance`;
+    const events: string[] = [];
+    const listener = (ticket: { title: string }) => events.push(ticket.title);
+    appEvents.on('ticket.created', listener);
+    try {
+      await suppliers.update(s.id, { balanceAlertThreshold: 1000 });
+      expect(await prisma.ticket.count()).toBe(0);
+      await Promise.all([suppliers.setBalance(s.id, 1000), suppliers.setBalance(s.id, '1 000,00')]);
+      await Promise.all([syncBalanceAlerts(), syncBalanceAlerts(s.id), alarmBalance()]);
+      const ticket = await prisma.ticket.findFirstOrThrow({ where: { dedupeKey } });
+      expect(ticket).toMatchObject({ status: 'OPEN', severity: 'HIGH', orderId: null, title: 'Низкий баланс · Drop' });
+      expect(ticket.massage).toContain('1000.00 грн');
+      await prisma.ticket.update({ where: { id: ticket.id }, data: { status: 'CLOSE' } });
+      await suppliers.setBalance(s.id, 700);
+      await syncBalanceAlerts();
+      expect(await prisma.ticket.count()).toBe(1);
+      await suppliers.setBalance(s.id, 1000.01);
+      await suppliers.setBalance(s.id, 999.99);
+      await suppliers.setBalance(s.id, 1300);
+      expect(await prisma.ticket.count({ where: { dedupeKey, status: 'CLOSE' } })).toBe(2);
+      await new Promise(resolve => setImmediate(resolve));
+      expect(events).toEqual(['Низкий баланс · Drop', 'Низкий баланс · Drop']);
+    } finally {
+      appEvents.off('ticket.created', listener);
+    }
+  });
+  it('нулевой порог, устаревший остаток, отключение порога или учёта', async () => {
+    const s = await supplier(0);
+    await prisma.supplier.update({ where: { id: s.id }, data: { balanceAt: new Date(Date.now() - 960000) } });
+    await suppliers.update(s.id, { balanceAlertThreshold: 0 });
+    await syncBalanceAlerts();
+    expect(await prisma.ticket.count()).toBe(0);
+    await suppliers.setBalance(s.id, 0);
+    expect(await prisma.ticket.count({ where: { status: 'OPEN' } })).toBe(1);
+    await suppliers.update(s.id, { balanceAlertThreshold: null });
+    await suppliers.setBalance(s.id, -1);
+    expect(await prisma.ticket.count({ where: { status: 'OPEN' } })).toBe(0);
+    await suppliers.update(s.id, { balanceAlertThreshold: 0 });
+    expect(await prisma.ticket.count({ where: { status: 'OPEN' } })).toBe(1);
+    await suppliers.update(s.id, { trackBalance: false });
+    await syncBalanceAlerts();
+    expect(await prisma.ticket.count({ where: { status: 'CLOSE' } })).toBe(2);
+  });
+  it('порог не блокирует выдачу, после оформления предупреждает по новому остатку', async () => {
+    const s = await supplier(1200);
+    await suppliers.update(s.id, { balanceAlertThreshold: 1000 });
+    await add(s.id);
+    const task = (await take())!;
+    expect(await prisma.ticket.count()).toBe(0);
+    await orders.reportPlacement(
+      task.id,
+      { success: true, claimToken: task.claimToken, supplierOrderId: 'P', retryable: false, vars: { balance: '899,50 грн' } },
+      undefined
+    );
+    const ticket = await prisma.ticket.findFirstOrThrow({ where: { dedupeKey: `supplier:${s.id}:low-balance` } });
+    expect(ticket.massage).toContain('899.50 грн');
+    await add(s.id);
+    expect(await take()).not.toBeNull();
+    await syncBalanceAlerts();
+    expect(await prisma.ticket.count({ where: { status: 'OPEN', dedupeKey: ticket.dedupeKey } })).toBe(1);
+  });
+  it('без заказов опрос раз в 15 минут только по включённому порогу с активным профилем', async () => {
+    const s = await supplier(null, 'NONE');
+    await profile(s.id);
+    expect(await claimProbe(1)).toBeNull();
+    await suppliers.update(s.id, { balanceAlertThreshold: 500.05 });
+    expect(await prisma.ticket.count()).toBe(0);
+    const p = (await claimProbe(1))!;
+    expect(p.plan.pages.map(page => page.name)).toEqual(['Профиль']);
+    await reportProbe(1, s.id, p.token, '500.05 грн');
+    expect(await prisma.ticket.count({ where: { status: 'OPEN' } })).toBe(1);
+    const age = (min: number) =>
+      prisma.supplier.update({
+        where: { id: s.id },
+        data: { balanceAt: new Date(Date.now() - min * 60000), balanceProbeAt: new Date(Date.now() - min * 60000) }
+      });
+    await age(14);
+    expect(await claimProbe(1)).toBeNull();
+    await age(16);
+    const topUp = (await claimProbe(1))!;
+    await reportProbe(1, s.id, topUp.token, '500.06');
+    expect(await prisma.ticket.count({ where: { status: 'CLOSE' } })).toBe(1);
+    await age(16);
+    await suppliers.update(s.id, { trackBalance: false });
+    expect(await claimProbe(1)).toBeNull();
   });
 });

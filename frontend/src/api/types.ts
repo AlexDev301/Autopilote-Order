@@ -378,6 +378,7 @@ export interface Supplier {
   paymentNote: string | null;
   /** Вести баланс кабинета: BAS присылает баланс и списания */
   trackBalance: boolean;
+  balanceAlertThreshold: string | null;
   /** Последний баланс от исполнителя (Decimal строкой) и когда прочитан */
   balance: string | null;
   balanceAt: ISODate | null;
@@ -482,6 +483,7 @@ export interface SupplierDto {
   paymentMode?: SupplierPaymentMode;
   paymentNote?: string | null;
   trackBalance?: boolean;
+  balanceAlertThreshold?: number | null;
   commentVariants?: string[];
   commentRotate?: boolean;
   failStreakLimit?: number | null;

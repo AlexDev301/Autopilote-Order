@@ -5,13 +5,14 @@ import type { SupplierTtnMode } from '@/generated/prisma/enums';
 import { describeSupplierPolicy, policyFromSupplier } from '@/modules/orders/ttn-policy';
 import * as ttnPdf from '@/modules/orders/ttn-pdf.service';
 import { HttpError } from '@/shared/errors/http-error';
+import { syncBalanceAlerts } from './balance-alert';
 import { parseAmount } from '@/modules/orders/bas-report';
 
 type SupplierRow = Awaited<ReturnType<typeof prisma.supplier.findUniqueOrThrow>>;
 
 /** Наружу - без секретов, только признаки их наличия */
 function present(s: SupplierRow) {
-  const { authLogin, authPassword, cookies, apiToken, balanceProbeToken: _probe, balanceProbeAt: _probeAt, ...rest } = s;
+  const { authLogin, authPassword, cookies, apiToken, balanceAlertedAt: _alerted, balanceProbeToken: _probe, balanceProbeAt: _probeAt, ...rest } = s;
   return {
     ...rest,
     hasApiToken: Boolean(apiToken),
@@ -67,7 +68,9 @@ export async function setBalance(id: number, raw: number | string) {
   if (!s.trackBalance) throw HttpError.conflict('Учёт баланса для этого поставщика выключен (карточка поставщика)');
   const balance = parseAmount(raw);
   if (balance === null) throw HttpError.badRequest(`Не удалось разобрать сумму: ${String(raw)}`);
-  return present(await prisma.supplier.update({ where: { id }, data: { balance, balanceAt: new Date(), balanceProbeToken: null, balanceProbeAt: null } }));
+  const saved = await prisma.supplier.update({ where: { id }, data: { balance, balanceAt: new Date(), balanceProbeToken: null, balanceProbeAt: null } });
+  if (saved.balanceAlertThreshold !== null) await syncBalanceAlerts(id);
+  return present(saved);
 }
 
 export async function getById(id: number) {
@@ -85,6 +88,7 @@ type SupplierDto = {
   paymentMode?: 'NONE' | 'BALANCE' | 'REQUISITES';
   paymentNote?: string | null;
   trackBalance?: boolean;
+  balanceAlertThreshold?: number | null;
   commentVariants?: string[];
   commentRotate?: boolean;
   failStreakLimit?: number | null;
@@ -139,6 +143,7 @@ export async function update(id: number, dto: SupplierDto) {
     ...dto, ...(gateChanged && {balanceProbeToken: null, balanceProbeAt: null}),
     ...(dto.trackBalance === false && before.trackBalance && {balanceAt: null})
   } });
+  if (updated.balanceAlertThreshold !== null || updated.balanceAlertedAt !== null) await syncBalanceAlerts(id);
   if (updated.lookupSupplierId !== before.lookupSupplierId) {
     await recheckForLookupIds([before.lookupSupplierId, updated.lookupSupplierId].filter((v): v is number => v !== null));
   }

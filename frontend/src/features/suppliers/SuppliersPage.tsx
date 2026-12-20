@@ -48,7 +48,11 @@ export default function SuppliersPage() {
     status: status === null ? undefined : status === 'true',
     ttnMode: (ttnMode as SupplierTtnMode | null) ?? undefined
   };
-  const list = useQuery({ queryKey: qk.suppliers.list(filters), queryFn: () => suppliersApi.list(filters) });
+  const list = useQuery({
+    queryKey: qk.suppliers.list(filters),
+    queryFn: () => suppliersApi.list(filters),
+    refetchInterval: query => query.state.data?.some(s => s.trackBalance && s.balanceAlertThreshold != null) ? 60000 : false
+  });
 
   // Пауза выдачи заданий поставщика (в т.ч. снятие авто-паузы после ошибок подряд)
   const resume = useMutation({
@@ -221,7 +225,14 @@ export default function SuppliersPage() {
                           {s.balance !== null ? formatMoney(s.balance) : '-'}
                         </Text>
                       </Tooltip>
-                      {s.paymentMode === 'BALANCE' && (!s.balanceAt || Date.now() - Date.parse(s.balanceAt) >= 900000) && (
+                      {s.balanceAlertThreshold != null && (
+                        <Text size="xs" c="dimmed">Порог {formatMoney(s.balanceAlertThreshold)}</Text>
+                      )}
+                      {s.balanceAlertThreshold != null && s.balance !== null && s.balanceAt &&
+                        Date.now() - Date.parse(s.balanceAt) < 900000 && Number(s.balance) <= Number(s.balanceAlertThreshold) && (
+                          <Badge color="orange" variant="light" size="sm">Низкий баланс</Badge>
+                        )}
+                      {(s.paymentMode === 'BALANCE' || s.balanceAlertThreshold != null) && (!s.balanceAt || Date.now() - Date.parse(s.balanceAt) >= 900000) && (
                         <Text size="xs" c="orange">Нужен свежий остаток</Text>
                       )}
                       {s.charged30d && s.charged30d.orders > 0 && (

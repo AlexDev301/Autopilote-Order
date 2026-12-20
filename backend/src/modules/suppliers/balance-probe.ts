@@ -3,7 +3,11 @@ import { Prisma } from '@/generated/prisma/client';
 import { prisma } from '@/lib/prisma';
 import { HttpError } from '@/shared/errors/http-error';
 import { parseAmount } from '@/modules/orders/bas-report';
+import { syncBalanceAlerts } from './balance-alert';
+import { MISSING_CREDENTIALS } from './credentials-gate';
 import { BUSY, COST, NOW, QUEUED, TRACKED, WAIT_FOR_FUNDS } from './balance-gate';
+
+const ALERT_ENABLED = Prisma.sql`s.status AND s.track_balance AND s.balance_alert_threshold IS NOT NULL`;
 
 // Only a dedicated, explicitly marked profile form. Never send product, checkout,
 // success or TTN steps to a runner that is just polling for a top-up.
@@ -12,10 +16,15 @@ export async function claimProbe(apiKeyId: number, supplierId?: number) {
   const rows = await prisma.$queryRaw<{ id: number; name: string | null }[]>`
     WITH candidate AS (
       SELECT s.id FROM supplies s
-      WHERE ${TRACKED} AND s.paused_at IS NULL AND NOT ${BUSY}
+      WHERE s.track_balance AND s.paused_at IS NULL AND NOT ${BUSY}
         AND (s.balance_probe_at IS NULL OR s.balance_probe_at <= ${NOW} - interval '2 minutes')
         AND (s.balance_at IS NULL OR s.balance_at <= ${NOW} - interval '2 minutes')
-        AND EXISTS (SELECT 1 FROM orders WHERE orders.supplier_id = s.id AND ${QUEUED} AND ${COST} IS NOT NULL AND ${WAIT_FOR_FUNDS})
+        AND (
+          (${TRACKED} AND EXISTS (SELECT 1 FROM orders WHERE orders.supplier_id = s.id AND ${QUEUED} AND ${COST} IS NOT NULL AND ${WAIT_FOR_FUNDS}))
+          OR (${ALERT_ENABLED} AND NOT ${MISSING_CREDENTIALS}
+            AND (s.balance_probe_at IS NULL OR s.balance_probe_at <= ${NOW} - interval '15 minutes')
+            AND (s.balance_at IS NULL OR s.balance_at <= ${NOW} - interval '15 minutes'))
+        )
         AND EXISTS (SELECT 1 FROM suppliers_templates t JOIN suppliers_forms f ON f."supplierTemplateId"=t.id
           JOIN suppliers_forms_selectors fs ON fs."supplierFormId"=f.id
           WHERE t.supplier_id=s.id AND t.is_active AND t.kind='ORDER' AND f.page_type='OTHER'
@@ -91,8 +100,9 @@ export async function reportProbe(apiKeyId: number, id: number, token: string, r
   }
   const changed = await prisma.$executeRaw`
     UPDATE supplies s SET balance=${amount},balance_at=${NOW},balance_probe_token=NULL
-      WHERE s.id=${id} AND ${TRACKED} AND NOT ${BUSY} AND s.paused_at IS NULL
+      WHERE s.id=${id} AND ((${TRACKED}) OR (${ALERT_ENABLED})) AND NOT ${BUSY} AND s.paused_at IS NULL
         AND s.balance_probe_token=${apiKeyId + ':' + token} AND s.balance_probe_at > ${NOW} - interval '2 minutes'`;
   if (!changed) throw HttpError.conflict('Проверка устарела или баланс уже обновился');
+  await syncBalanceAlerts(id);
   return { ok: true };
 }

@@ -23,6 +23,8 @@ const supplierExtra = {
   paymentNote: z.string().trim().max(2000).nullable().optional(),
   // Вести баланс кабинета поставщика: BAS присылает баланс и списания, панель показывает их
   trackBalance: z.boolean().optional(),
+  balanceAlertThreshold: z.number().nonnegative().max(999999999999.99)
+    .refine(value => value === Number(value.toFixed(2)), 'Укажите сумму с точностью до копейки').nullable().optional(),
   // Варианты комментария поставщику (со {{источниками}}); при commentRotate чередуются по кругу вместо комментария шаблона
   commentVariants: z
     .array(z.string().trim().max(2000))

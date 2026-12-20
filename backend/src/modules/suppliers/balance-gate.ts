@@ -15,7 +15,7 @@ export const COST = Prisma.sql`(
          THEN ceil(sum(i.quantity * i.purchase_price) * 100) / 100 END
     FROM order_items i WHERE i.order_id = orders.id
 )`;
-const FRESH = Prisma.sql`s.balance IS NOT NULL AND s.balance_at IS NOT NULL AND s.balance_at > ${NOW} - interval '15 minutes'`;
+export const FRESH = Prisma.sql`s.balance IS NOT NULL AND s.balance_at IS NOT NULL AND s.balance_at > ${NOW} - interval '15 minutes'`;
 export const BUSY = Prisma.sql`EXISTS (SELECT 1 FROM orders busy WHERE busy.supplier_id = s.id AND busy.task_status = 'PROCESSING')`;
 export const WAIT_FOR_FUNDS = Prisma.sql`EXISTS (
   SELECT 1 FROM supplies s WHERE s.id = orders.supplier_id AND ${TRACKED}

@@ -32,6 +32,8 @@ model Supplier {
   paymentNote      String?            @map("payment_note")
   // Баланс в кабинете поставщика: вести ли (показывается на странице поставщиков), последнее значение от BAS
   trackBalance     Boolean            @default(false) @map("track_balance")
+  balanceAlertThreshold Decimal? @map("balance_alert_threshold") @db.Decimal(14, 2)
+  balanceAlertedAt DateTime? @map("balance_alerted_at")
   balance          Decimal?           @db.Decimal(14, 2)
   balanceProbeAt DateTime? @map("balance_probe_at")
   balanceProbeToken String? @map("balance_probe_token")

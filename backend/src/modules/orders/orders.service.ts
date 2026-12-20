@@ -27,6 +27,7 @@ import * as supplierStatuses from '@/modules/suppliers/supplier-statuses.service
 import * as baseSupplier from '@/modules/product-lookup/base-supplier';
 import { stripSkuSuffix } from '@/modules/suppliers/sku-suffix';
 import type { AuthContext } from '@/shared/types/express';
+import { syncBalanceAlerts } from '@/modules/suppliers/balance-alert';
 import { applyMoney, attachScreenshots, moneyFrom } from './bas-report';
 import type {
   ClaimDto,
@@ -556,6 +557,7 @@ export async function reportPlacement(id: number, dto: PlacementResultDto, auth:
     // Мониторинг у поставщика: первые проверки статуса и ТТН - через интервалы из карточки поставщика.
     // Если ТТН ищет шаблон «Ожидание ТТН», ждём её ttnWaitHours, иначе TTN_TIMEOUT_MIN
     const supplierId = dto.supplierId ?? order.supplierId;
+    const placementMoney = moneyFrom(dto);
     const monitor = await monitorSettings(supplierId);
     const ttnWaitMs = monitor.hasTtnTemplate ? monitor.ttnWaitHours * 3_600_000 : env.TTN_TIMEOUT_MIN * 60_000;
     const now = Date.now();
@@ -584,7 +586,7 @@ export async function reportPlacement(id: number, dto: PlacementResultDto, auth:
         }
       });
       if (result.count) {
-        await applyMoney(id, supplierId, moneyFrom(dto), tx, true);
+        await applyMoney(id, supplierId, placementMoney, tx, true);
         await crm.enqueueStatus(order, placedStatus, 'placed', tx);
       }
       return result;
@@ -596,6 +598,7 @@ export async function reportPlacement(id: number, dto: PlacementResultDto, auth:
       if (sameOrder && ['WAITING_TTN', 'TTN_RECEIVED', 'COMPLETED'].includes(fresh.taskStatus)) return getById(id, false, false, auth);
       throw HttpError.conflict(fresh.taskStatus === 'PROCESSING' ? CLAIM_CONFLICT : `Задание в статусе ${fresh.taskStatus}, ожидался PROCESSING`);
     }
+    if (supplierId && placementMoney.balance !== null) await syncBalanceAlerts(supplierId);
     if (dto.vars) await mergeBasVars(id, dto.vars);
     await attachScreenshots(id, [dto.screenshotKey]);
     if (dto.supplierOrderId) await flagDuplicateSupplierOrderId(id, supplierId, dto.supplierOrderId);
@@ -636,7 +639,9 @@ export async function reportPlacement(id: number, dto: PlacementResultDto, auth:
   }
   if (dto.vars) await mergeBasVars(id, dto.vars);
   // Деньги могли списать и при неудаче (например, заказ создан, но номер не прочитан)
-  await applyMoney(id, dto.supplierId ?? order.supplierId, money);
+  const moneySupplierId = dto.supplierId ?? order.supplierId;
+  await applyMoney(id, moneySupplierId, money);
+  if (moneySupplierId && money.balance !== null) await syncBalanceAlerts(moneySupplierId);
   await attachScreenshots(id, [dto.screenshotKey]);
 
   if (!canRetry) {

@@ -44,6 +44,7 @@ const supplierSchema = z.object({
   paymentMode: z.enum(['NONE', 'BALANCE', 'REQUISITES']),
   paymentNote: z.string().trim().max(2000),
   trackBalance: z.boolean(),
+  balanceAlertThreshold: z.string().trim().regex(/^(?:[0-9]{1,12}(?:[.,][0-9]{1,2})?)?$/, 'Укажите сумму от 0 с точностью до копейки'),
   commentRotate: z.boolean(),
   commentVariants: z.array(z.string().trim().max(2000)).max(30),
   failStreakLimit: z.number().int().min(1, 'От 1').max(100, 'До 100').nullable(),
@@ -74,6 +75,7 @@ function SupplierForm({ supplier, onClose }: { supplier?: Supplier; onClose: () 
       paymentMode: supplier?.paymentMode ?? 'NONE',
       paymentNote: supplier?.paymentNote ?? '',
       trackBalance: supplier?.trackBalance ?? false,
+      balanceAlertThreshold: supplier?.balanceAlertThreshold ?? '',
       commentRotate: supplier?.commentRotate ?? false,
       commentVariants: supplier?.commentVariants.length ? supplier.commentVariants : [''],
       failStreakLimit: supplier?.failStreakLimit ?? null,
@@ -97,6 +99,9 @@ function SupplierForm({ supplier, onClose }: { supplier?: Supplier; onClose: () 
         paymentMode: v.paymentMode,
         paymentNote: v.paymentNote || null,
         trackBalance: v.trackBalance,
+        balanceAlertThreshold: v.trackBalance && v.balanceAlertThreshold.trim()
+          ? Number(v.balanceAlertThreshold.trim().replace(',', '.'))
+          : null,
         commentRotate: v.commentRotate,
         commentVariants: v.commentVariants.map(x => x.trim()).filter(Boolean),
         failStreakLimit: v.failStreakLimit,
@@ -184,8 +189,21 @@ function SupplierForm({ supplier, onClose }: { supplier?: Supplier; onClose: () 
           description={form.values.paymentMode === 'BALANCE'
             ? 'При включённом учёте для каждого товара берём первую доступную цену из price_cost, price_rrc, price. Если цены нет или средств мало, заказ ждёт в очереди. При выключенном учёте проверка пропускается.'
             : 'Показывает остаток в кабинете и списания. При выбранном способе оплаты выдача заданий не зависит от остатка.'}
-          {...form.getInputProps('trackBalance', { type: 'checkbox' })}
+          checked={form.values.trackBalance}
+          onChange={e => {
+            form.setFieldValue('trackBalance', e.currentTarget.checked);
+            if (!e.currentTarget.checked) form.setFieldValue('balanceAlertThreshold', supplier?.balanceAlertThreshold ?? '');
+          }}
         />
+        {form.values.trackBalance && (
+          <TextInput
+            label="Предупреждать при остатке, грн"
+            description="Когда остаток равен этой сумме или ниже, придёт один тикет и уведомление в Telegram. Порог не блокирует заказы. Оставьте поле пустым, чтобы отключить."
+            inputMode="decimal"
+            placeholder="Например, 1000"
+            {...form.getInputProps('balanceAlertThreshold')}
+          />
+        )}
         <Divider label="Комментарий для поставщика" labelPosition="left" mt="xs" />
         <Switch
           label="Чередовать варианты комментария"

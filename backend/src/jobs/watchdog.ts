@@ -1,3 +1,4 @@
+import { syncBalanceAlerts } from '@/modules/suppliers/balance-alert';
 import { alarmBalance } from "@/modules/suppliers/balance-gate";
 import { refreshPurchasePrices } from "@/modules/product-lookup/stock-check.service";
 import { processDue as processServiceOrders } from '@/modules/service-orders/service-orders.service';
@@ -29,6 +30,7 @@ async function tick() {
     // Задания ждут: шаблону поставщика нужен логин кабинета, а он не задан - тикет (и закрыть, когда задали)
     await alarmMissingCredentials();
     await refreshPurchasePrices().catch(e => console.warn("[watchdog] purchase prices", e.message));
+    await syncBalanceAlerts();
     await alarmBalance().catch(e => console.error("[watchdog] balance", e.message));
     // Сервисные заявки в CRM, у которых подошло время
     const service = await processServiceOrders();

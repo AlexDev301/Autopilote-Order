@@ -1,6 +1,6 @@
 import { Prisma } from '@/generated/prisma/client';
 import type { TicketSeverity, TicketSource, TicketStatus } from '@/generated/prisma/enums';
-import { appEvents } from '@/lib/events';
+import { appEvents, type AppEvents } from '@/lib/events';
 import { prisma } from '@/lib/prisma';
 import { urlForKey } from '@/modules/files/files.service';
 import { HttpError } from '@/shared/errors/http-error';
@@ -102,7 +102,13 @@ export async function create(input: CreateTicketInput) {
     }
     throw err;
   }
-  console.warn(`[ALARM][${input.severity}] ${input.title}`);
+  publishTicket(ticket);
+  return presentTicket(ticket);
+}
+
+// Publish only after a surrounding database transaction has committed.
+export function publishTicket(ticket: AppEvents['ticket.created'][0]) {
+  console.warn(`[ALARM][${ticket.severity}] ${ticket.title}`);
   // Подписчики (Telegram) не должны ломать создание тикета
   setImmediate(() => {
     try {
@@ -111,7 +117,6 @@ export async function create(input: CreateTicketInput) {
       console.error('[events] ticket.created handler failed', err);
     }
   });
-  return presentTicket(ticket);
 }
 
 /**

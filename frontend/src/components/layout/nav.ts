@@ -1,6 +1,7 @@
 import {
   IconAdjustmentsHorizontal,
   IconApi,
+  IconServer,
   IconBook,
   IconBuildingStore,
   IconFiles,
@@ -49,6 +50,7 @@ export const NAV_SECTIONS: { title: string; links: NavItem[] }[] = [
   {
     title: 'Доступ',
     links: [
+      { to: '/runners', label: 'Исполнители', icon: IconServer, roles: ['ADMIN'] },
       { to: '/api-keys', label: 'API-ключи', icon: IconApi, roles: ['ADMIN'] },
       { to: '/users', label: 'Пользователи', icon: IconUsers, roles: ['ADMIN'] },
       { to: '/account', label: 'Мой кабинет', icon: IconUserCircle }

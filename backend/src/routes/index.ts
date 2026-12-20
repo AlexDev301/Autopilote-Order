@@ -24,7 +24,10 @@ import { authenticate, optionalUser } from '@/shared/middlewares/authenticate';
 import { checkS3 } from '@/lib/s3';
 import { Router, type RequestHandler } from 'express';
 
+import { runnersRouter } from '@/modules/runners/runners.routes';
+
 export const router = Router();
+router.use('/runners', runnersRouter);
 
 /** GET/HEAD требуют <area>:read, остальные методы - <area>:write */
 const scoped = (area: 'products' | 'dictionaries'): RequestHandler => {

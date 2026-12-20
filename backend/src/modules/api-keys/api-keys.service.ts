@@ -1,3 +1,4 @@
+import type { Prisma } from '@/generated/prisma/client';
 import { prisma } from '@/lib/prisma';
 import { randomToken, safeEqual, sha256 } from '@/lib/crypto';
 import { hashSecret, isBcryptHash, verifyHash } from '@/lib/hash';
@@ -62,9 +63,9 @@ export async function getById(id: number) {
 }
 
 /** Создаёт ключ. Полное значение ключа возвращается ОДИН раз. */
-export async function create(dto: CreateApiKeyDto, createdById?: number) {
+export async function create(dto: CreateApiKeyDto, createdById?: number, db: Prisma.TransactionClient = prisma) {
   const { key, prefix, keyHash } = await generateKey();
-  const record = await prisma.apiKey.create({
+  const record = await db.apiKey.create({
     data: {
       name: dto.name,
       description: dto.description,
@@ -81,16 +82,31 @@ export async function create(dto: CreateApiKeyDto, createdById?: number) {
   return { ...record, key };
 }
 
+// Управляемые исполнители используют обычные ключи. Обе вкладки должны одинаково
+// завершать сеансы, даже если администратор отключил ключ через «API-ключи».
+async function endRunnerSessions(tx: Prisma.TransactionClient, id: number, revoked = false) {
+  const reset = JSON.stringify({
+    sessions: [], pending: null,
+    ...(revoked && { secret: null, counter: null, passwordHash: '' })
+  });
+  await tx.$executeRaw`UPDATE app_settings SET value = value || ${reset}::jsonb, updated_at = CURRENT_TIMESTAMP
+    WHERE key = ${'runner.auth.v1.' + id}`;
+}
+
 export async function update(id: number, dto: UpdateApiKeyDto) {
   const current = await getById(id);
   if (current.revokedAt) throw HttpError.conflict('Ключ отозван, изменить нельзя');
-  const updated = await prisma.apiKey.update({
-    where: { id },
-    data: {
-      ...dto,
-      ...(dto.expiresAt !== undefined && { expiresAt: resolveExpiry({ expiresAt: dto.expiresAt }) })
-    },
-    select: publicSelect
+  const updated = await prisma.$transaction(async tx => {
+    const result = await tx.apiKey.update({
+      where: { id, revokedAt: null },
+      data: {
+        ...dto,
+        ...(dto.expiresAt !== undefined && { expiresAt: resolveExpiry({ expiresAt: dto.expiresAt }) })
+      },
+      select: publicSelect
+    });
+    if (dto.isActive === false) await endRunnerSessions(tx, id);
+    return result;
   });
   invalidateCache(id);
   return updated;
@@ -101,10 +117,14 @@ export async function regenerate(id: number) {
   const current = await getById(id);
   if (current.revokedAt) throw HttpError.conflict('Ключ отозван, перевыпустить нельзя');
   const { key, prefix, keyHash } = await generateKey();
-  const record = await prisma.apiKey.update({
-    where: { id },
-    data: { prefix, keyHash, lastUsedAt: null, lastUsedIp: null },
-    select: publicSelect
+  const record = await prisma.$transaction(async tx => {
+    const result = await tx.apiKey.update({
+      where: { id, revokedAt: null },
+      data: { prefix, keyHash, lastUsedAt: null, lastUsedIp: null },
+      select: publicSelect
+    });
+    await endRunnerSessions(tx, id);
+    return result;
   });
   invalidateCache(id);
   return { ...record, key };
@@ -113,9 +133,12 @@ export async function regenerate(id: number) {
 /** Отзыв (мягкое удаление - запись остаётся для аудита) */
 export async function revoke(id: number) {
   await getById(id);
-  await prisma.apiKey.update({
-    where: { id },
-    data: { isActive: false, revokedAt: new Date() }
+  await prisma.$transaction(async tx => {
+    await tx.apiKey.update({
+      where: { id },
+      data: { isActive: false, revokedAt: new Date() }
+    });
+    await endRunnerSessions(tx, id, true);
   });
   invalidateCache(id);
 }
@@ -125,6 +148,7 @@ export async function revoke(id: number) {
 // ---------------------------------------------------------------------------
 
 type CachedKey = {
+  keyHash: string;
   id: number;
   name: string;
   prefix: string;
@@ -152,7 +176,8 @@ function invalidateCache(id: number) {
 async function loadKey(rawKey: string, prefix: string): Promise<CachedKey | null> {
   const cacheKey = sha256(rawKey);
   const hit = cache.get(cacheKey);
-  if (hit && Date.now() - hit.cachedAt < CACHE_TTL_MS) return hit;
+  // Кэшируем дорогую сверку bcrypt. Права, блокировку и отзыв читаем при каждом запросе,
+  // в том числе когда отзыв пришёл на другой экземпляр API.
   const rec = await prisma.apiKey.findUnique({
     where: { prefix },
     select: {
@@ -173,10 +198,15 @@ async function loadKey(rawKey: string, prefix: string): Promise<CachedKey | null
 
   const { keyHash, ...data } = rec;
   // Ключи, созданные до перехода на bcrypt, хранились как SHA-256
+  if (hit && hit.keyHash === keyHash && Date.now() - hit.cachedAt < CACHE_TTL_MS) {
+    const fresh = { ...rec, cachedAt: hit.cachedAt };
+    cache.set(cacheKey, fresh);
+    return fresh;
+  }
   const valid = isBcryptHash(keyHash) ? await verifyHash(rawKey, keyHash) : safeEqual(sha256(rawKey), keyHash);
   if (!valid) return null;
 
-  const entry = { ...data, cachedAt: Date.now() };
+  const entry = { ...data, keyHash, cachedAt: Date.now() };
   cache.set(cacheKey, entry);
   return entry;
 }

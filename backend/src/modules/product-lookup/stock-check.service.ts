@@ -209,6 +209,8 @@ async function applyResult(o: CheckedOrder, found: Map<string, BaseProduct[]>): 
                 active: c.active
               }))
             : Prisma.DbNull,
+          purchasePrice: match.product?.purchasePrice ?? null,
+          purchaseCheckedAt: checkedAt,
           baseCheckedAt: checkedAt
         }
       });
@@ -500,6 +502,7 @@ export async function test(values: string[]) {
         sku: m.product?.sku ?? null,
         ownStock: m.ownStock,
         supplierStock: m.supplierStock,
+        purchasePrice: m.product?.purchasePrice ?? null,
         products
       };
     });
@@ -551,4 +554,38 @@ export async function stopStockChecker() {
   if (timer) clearTimeout(timer);
   timer = null;
   if (running) await running.catch(() => undefined);
+}
+
+// Уже проверенные позиции старой очереди и задания, долго ждущие пополнения.
+// Обновляем только цену, без повторного решения по складу или переназначения поставщика.
+export async function refreshPurchasePrices() {
+  if (!isEnabled()) return;
+  const rows = await prisma.orderItem.findMany({
+    where: {
+      order: { taskStatus: 'NEW', autoOrder: true, refusedAt: null, stockCheckedAt: { not: null },
+        supplier: { trackBalance: true, paymentMode: 'BALANCE' } },
+      OR: [
+        { purchaseCheckedAt: null },
+        { purchasePrice: null, purchaseCheckedAt: { lt: new Date(Date.now() - 2 * 60_000) } },
+        { purchaseCheckedAt: { lt: new Date(Date.now() - 30 * 60_000) } }
+      ]
+    },
+    orderBy: [{ purchaseCheckedAt: { sort: 'asc', nulls: 'first' } }, {id:'asc'}], take: 100,
+    select: { id: true, sku: true, baseProductId: true, purchaseCheckedAt: true, product: {select:{article:true}},
+      order: {select:{supplier:{select:{lookupSupplierId:true}}}} }
+  });
+  if (!rows.length) return;
+  const values = rows.map(queryOf).filter((q): q is string => !!q && isSearchable(q));
+  const found = await lookup(values);
+  for (const item of rows) {
+    const q = queryOf(item);
+    const p = matchItem(q, q ? found.get(q) : undefined).product;
+    const supplier = item.order.supplier?.lookupSupplierId;
+    const matches = p && (!item.baseProductId || p.productId === item.baseProductId)
+      && (!supplier || !p.supplierId || p.supplierId === supplier);
+    await prisma.orderItem.updateMany({
+      where: {id: item.id, purchaseCheckedAt: item.purchaseCheckedAt, order:{taskStatus:'NEW'}},
+      data: {purchasePrice: matches ? p.purchasePrice : null, purchaseCheckedAt:new Date()}
+    });
+  }
 }

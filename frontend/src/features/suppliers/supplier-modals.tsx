@@ -53,7 +53,10 @@ type SupplierFormValues = z.infer<typeof supplierSchema>;
 
 function useInvalidateSuppliers() {
   const queryClient = useQueryClient();
-  return () => queryClient.invalidateQueries({ queryKey: qk.suppliers.all });
+  return () => Promise.all([
+    queryClient.invalidateQueries({ queryKey: qk.suppliers.all }),
+    queryClient.invalidateQueries({ queryKey: qk.orders.all })
+  ]);
 }
 
 function SupplierForm({ supplier, onClose }: { supplier?: Supplier; onClose: () => void }) {
@@ -178,7 +181,9 @@ function SupplierForm({ supplier, onClose }: { supplier?: Supplier; onClose: () 
         )}
         <Switch
           label="Вести баланс кабинета"
-          description="Исполнитель читает баланс и сумму списания (переменные balance и charged в шаблоне), баланс виден на странице поставщиков, списание - в списке заданий"
+          description={form.values.paymentMode === 'BALANCE'
+            ? 'При включённом учёте для каждого товара берём первую доступную цену из price_cost, price_rrc, price. Если цены нет или средств мало, заказ ждёт в очереди. При выключенном учёте проверка пропускается.'
+            : 'Показывает остаток в кабинете и списания. При выбранном способе оплаты выдача заданий не зависит от остатка.'}
           {...form.getInputProps('trackBalance', { type: 'checkbox' })}
         />
         <Divider label="Комментарий для поставщика" labelPosition="left" mt="xs" />
@@ -363,7 +368,7 @@ function BalanceForm({ supplier, onClose }: { supplier: Supplier; onClose: () =>
       <Stack gap="sm">
         <NumberInput
           label="Баланс в кабинете, грн"
-          description="Обычно его присылает исполнитель. Вручную - если пополнили баланс и хотите видеть сумму сразу"
+          description="Укажите весь доступный остаток после пополнения, без средств на холде. При достаточной сумме заказы автоматически уйдут в работу."
           decimalScale={2}
           thousandSeparator=" "
           data-autofocus

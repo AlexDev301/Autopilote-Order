@@ -213,7 +213,7 @@ export default function SuppliersPage() {
                     <div>
                       <Tooltip
                         label={
-                          s.balanceAt ? `Обновлён ${formatRelative(s.balanceAt)}` : 'Исполнитель ещё не присылал баланс'
+                          s.balanceAt ? `Обновлён ${formatRelative(s.balanceAt)}` : 'Ожидается актуальный остаток'
                         }
                         withArrow
                       >
@@ -221,6 +221,9 @@ export default function SuppliersPage() {
                           {s.balance !== null ? formatMoney(s.balance) : '-'}
                         </Text>
                       </Tooltip>
+                      {s.paymentMode === 'BALANCE' && (!s.balanceAt || Date.now() - Date.parse(s.balanceAt) >= 900000) && (
+                        <Text size="xs" c="orange">Нужен свежий остаток</Text>
+                      )}
                       {s.charged30d && s.charged30d.orders > 0 && (
                         <Text size="xs" c="dimmed" className="tabular-nums">
                           списано за 30 дн.: {formatMoney(s.charged30d.amount)} · {s.charged30d.orders} зак.

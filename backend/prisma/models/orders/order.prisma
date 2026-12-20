@@ -215,6 +215,9 @@ model OrderItem {
   // supplier_id товара из базы (до сопоставления с поставщиком: supplies.lookup_supplier_id)
   baseSupplierId Int?      @map("base_supplier_id")
   baseCandidates Json?     @map("base_candidates")
+  // Закупочная цена за единицу из базы, отдельно от цены продажи и сообщения PRICE_CHANGED
+  purchasePrice Decimal? @map("purchase_price") @db.Decimal(14, 4)
+  purchaseCheckedAt DateTime? @map("purchase_checked_at")
   baseCheckedAt  DateTime? @map("base_checked_at")
 
   orderId   Int     @map("order_id")

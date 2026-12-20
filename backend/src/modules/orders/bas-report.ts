@@ -1,3 +1,4 @@
+import type { Prisma } from '@/generated/prisma/client';
 import { prisma } from '@/lib/prisma';
 
 /**
@@ -52,10 +53,16 @@ export function moneyFrom(dto: { charged?: unknown; balance?: unknown; vars?: Re
 export async function applyMoney(
   orderId: number,
   supplierId: number | null | undefined,
-  money: { charged: number | null; balance: number | null }
+  money: { charged: number | null; balance: number | null },
+  db: Prisma.TransactionClient = prisma,
+  placed = false
 ) {
+  if (placed && supplierId && money.balance === null) {
+    await db.supplier.updateMany({where: {id: supplierId, trackBalance: true, paymentMode: 'BALANCE'},
+      data: {balanceAt: null, balanceProbeAt: null, balanceProbeToken: null}});
+  }
   if (money.charged === null && money.balance === null) return;
-  await prisma.order.update({
+  await db.order.update({
     where: { id: orderId },
     data: {
       ...(money.charged !== null && { supplierCharged: money.charged }),
@@ -63,9 +70,9 @@ export async function applyMoney(
     }
   });
   if (money.balance !== null && supplierId) {
-    await prisma.supplier.updateMany({
+    await db.supplier.updateMany({
       where: { id: supplierId, trackBalance: true },
-      data: { balance: money.balance, balanceAt: new Date() }
+      data: { balance: money.balance, balanceAt: new Date(), balanceProbeToken: null, balanceProbeAt: null }
     });
   }
 }

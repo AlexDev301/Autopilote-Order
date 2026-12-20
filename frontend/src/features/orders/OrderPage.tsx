@@ -126,13 +126,15 @@ function OrderView({ order }: { order: Order }) {
         <div>
           <Group gap="sm">
             <Title order={1}>Заявка #{order.originalId}</Title>
-            <EnumBadge value={order.taskStatus} map={TASK_STATUS} size="lg" />
+            {order.balanceWait ? (
+              <Badge color="orange" size="lg">{order.balanceWait}</Badge>
+            ) : <EnumBadge value={order.taskStatus} map={TASK_STATUS} size="lg" />}
             {order.buyerRisk && order.buyerRisk !== 'SKIPPED' && (
               <EnumBadge value={order.buyerRisk} map={BUYER_RISK} size="lg" />
             )}
           </Group>
           <Text c="dimmed" size="sm" mt={4}>
-            {status.hint} · обновлено {formatRelative(order.updatedAt)}
+            {order.balanceWait ? 'Задание в очереди, попытки не расходуются' : status.hint} · обновлено {formatRelative(order.updatedAt)}
           </Text>
         </div>
         <Group gap="xs">
@@ -395,6 +397,11 @@ function OrderView({ order }: { order: Order }) {
                         </Table.Td>
                         <Table.Td ta="right" className="tabular-nums">
                           {formatMoney(item.price)}
+                          {order.balanceWait && (
+                            <Text size="xs" c={item.purchasePrice ? 'dimmed' : 'orange'}>
+                              Закупка {item.purchasePrice ? formatMoney(item.purchasePrice) : '— нет цены'}
+                            </Text>
+                          )}
                           {item.supplierPrice && item.supplierPrice !== item.price && (
                             <Tooltip label="Цена у поставщика">
                               <Text size="xs" c="orange">

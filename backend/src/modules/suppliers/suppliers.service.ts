@@ -11,7 +11,7 @@ type SupplierRow = Awaited<ReturnType<typeof prisma.supplier.findUniqueOrThrow>>
 
 /** Наружу - без секретов, только признаки их наличия */
 function present(s: SupplierRow) {
-  const { authLogin, authPassword, cookies, apiToken, ...rest } = s;
+  const { authLogin, authPassword, cookies, apiToken, balanceProbeToken: _probe, balanceProbeAt: _probeAt, ...rest } = s;
   return {
     ...rest,
     hasApiToken: Boolean(apiToken),
@@ -67,7 +67,7 @@ export async function setBalance(id: number, raw: number | string) {
   if (!s.trackBalance) throw HttpError.conflict('Учёт баланса для этого поставщика выключен (карточка поставщика)');
   const balance = parseAmount(raw);
   if (balance === null) throw HttpError.badRequest(`Не удалось разобрать сумму: ${String(raw)}`);
-  return present(await prisma.supplier.update({ where: { id }, data: { balance, balanceAt: new Date() } }));
+  return present(await prisma.supplier.update({ where: { id }, data: { balance, balanceAt: new Date(), balanceProbeToken: null, balanceProbeAt: null } }));
 }
 
 export async function getById(id: number) {
@@ -133,7 +133,12 @@ export async function create(dto: SupplierDto & { name: string }) {
 export async function update(id: number, dto: SupplierDto) {
   const before = await findOrThrow(id);
   await assertLookupIdFree(dto.lookupSupplierId, id);
-  const updated = await prisma.supplier.update({ where: { id }, data: dto });
+  const gateChanged = (dto.trackBalance !== undefined && dto.trackBalance !== before.trackBalance)
+    || (dto.paymentMode !== undefined && dto.paymentMode !== before.paymentMode);
+  const updated = await prisma.supplier.update({ where: { id }, data: {
+    ...dto, ...(gateChanged && {balanceProbeToken: null, balanceProbeAt: null}),
+    ...(dto.trackBalance === false && before.trackBalance && {balanceAt: null})
+  } });
   if (updated.lookupSupplierId !== before.lookupSupplierId) {
     await recheckForLookupIds([before.lookupSupplierId, updated.lookupSupplierId].filter((v): v is number => v !== null));
   }

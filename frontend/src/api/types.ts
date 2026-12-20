@@ -138,6 +138,7 @@ export interface OrderItem {
   skipTtn: boolean;
   supplierIssue: string | null;
   supplierPrice: DecimalString | null;
+  purchasePrice?: DecimalString | null;
   productId: number | null;
   product: Product | null;
   /** null - проверка по базе выключена или ещё не было */
@@ -268,6 +269,7 @@ export interface Order {
   items: OrderItem[];
   customer: { first_name: string | null; last_name: string | null; phone: string | null } | null;
   blockedReason?: string | null;
+  balanceWait?: string | null;
   ttnFileDownloadUrl?: string | null;
   /** Мониторинг статуса у поставщика (только в карточке задания): проверяется ли, как и когда, или почему нет */
   statusMonitor?: {
@@ -1071,6 +1073,7 @@ export interface ProductLookupTestRow {
   sku: string | null;
   ownStock: number | null;
   supplierStock: number | null;
+  purchasePrice?: number | null;
   products: BaseProduct[];
 }
 

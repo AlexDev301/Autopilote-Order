@@ -37,6 +37,8 @@ const productSchema = z
     name: localized,
     price: z.union([z.number(), z.string()]).nullable().optional(),
     special: z.union([z.number(), z.string()]).nullable().optional(),
+    price_cost: z.unknown().optional(),
+    price_rrc: z.unknown().optional(),
     dropprice: z.union([z.number(), z.string()]).nullable().optional(),
     quantity: z.union([z.number(), z.string()]).nullable().optional()
   })
@@ -73,6 +75,7 @@ export interface BaseProduct {
   supplierId: number | null;
   price: number | null;
   dropprice: number | null;
+  purchasePrice: number | null;
 }
 
 export function isConfigured(): boolean {
@@ -92,6 +95,19 @@ function pickName(name: BaseProductRaw['name']): string | null {
   return name['uk-ua'] ?? name['ru-ru'] ?? Object.values(name).find(Boolean) ?? null;
 }
 
+/** Цена для контроля баланса в гривнах. Пропуски, нули и некорректные значения пропускаем.
+ * price берём прямо из ответа, без акционной special, которую использует витрина. */
+function purchasePrice(p: BaseProductRaw): number | null {
+  for (const v of [p.price_cost, p.price_rrc, p.price]) {
+    if (typeof v !== 'number' && typeof v !== 'string') continue;
+    const text = String(v).trim().replace(',', '.');
+    if (!/^\d+(?:\.\d+)?$/.test(text)) continue;
+    const n = Number(text);
+    if (n > 0 && n < 1e10) return n;
+  }
+  return null;
+}
+
 export function normalizeProduct(p: BaseProductRaw): BaseProduct {
   const stock = toNumber((p as Record<string, unknown>)[env.PRODUCT_LOOKUP_STOCK_FIELD]);
   const supplier = toNumber((p as Record<string, unknown>)[env.PRODUCT_LOOKUP_SUPPLIER_FIELD]);
@@ -108,6 +124,7 @@ export function normalizeProduct(p: BaseProductRaw): BaseProduct {
     // 0 / отрицательное - «не указан»
     supplierId: supplierId !== null && supplierId > 0 ? Math.floor(supplierId) : null,
     price: toNumber(p.special) ?? toNumber(p.price),
+    purchasePrice: purchasePrice(p),
     dropprice: toNumber(p.dropprice)
   };
 }

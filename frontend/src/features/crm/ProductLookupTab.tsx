@@ -24,7 +24,7 @@ import { productLookupApi } from '@/api/services';
 import type { ProductLookupTestRow } from '@/api/types';
 import { EnumBadge, InfoGrid, QueryError, StatCard } from '@/components/ui';
 import { useAuth } from '@/features/auth/auth-context';
-import { formatRelative, orDash } from '@/lib/format';
+import { formatMoney, formatRelative, orDash } from '@/lib/format';
 import { BASE_STATUS } from '@/lib/labels';
 
 /** База товаров (плагин OpenCart): состояние проверки заданий и пробный поиск артикулов */
@@ -192,6 +192,11 @@ function TestResults({ rows }: { rows: ProductLookupTestRow[] }) {
             <Table.Th>Из CRM</Table.Th>
             <Table.Th>В базе</Table.Th>
             <Table.Th>Артикул для поставщика</Table.Th>
+            <Table.Th ta="right">
+              <Tooltip label="Первая положительная цена из price_cost, price_rrc, price">
+                <span>Для проверки баланса</span>
+              </Tooltip>
+            </Table.Th>
             <Table.Th ta="right">Наш склад</Table.Th>
             <Table.Th ta="right">У поставщика</Table.Th>
           </Table.Tr>
@@ -229,6 +234,7 @@ function TestResults({ rows }: { rows: ProductLookupTestRow[] }) {
                   </Text>
                 )}
               </Table.Td>
+              <Table.Td ta="right">{r.purchasePrice ? formatMoney(r.purchasePrice) : '—'}</Table.Td>
               <Table.Td ta="right">
                 {(r.ownStock ?? 0) > 0 ? (
                   <Badge color="orange" variant="filled">

@@ -33,6 +33,8 @@ model Supplier {
   // Баланс в кабинете поставщика: вести ли (показывается на странице поставщиков), последнее значение от BAS
   trackBalance     Boolean            @default(false) @map("track_balance")
   balance          Decimal?           @db.Decimal(14, 2)
+  balanceProbeAt DateTime? @map("balance_probe_at")
+  balanceProbeToken String? @map("balance_probe_token")
   balanceAt        DateTime?          @map("balance_at")
   // Варианты комментария для поставщика (со {{источниками}}); при commentRotate чередуются по кругу вместо комментария шаблона
   commentVariants  String[]           @default([]) @map("comment_variants")

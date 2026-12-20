@@ -46,10 +46,10 @@ describe.skipIf(!HAS_TEST_DB)('Баланс поставщика и скринш
   afterAll(() => prisma.$disconnect());
 
   async function setup(trackBalance = true) {
-    const supplier = await prisma.supplier.create({ data: { name: 'Фортуна', code: 'F1', trackBalance, paymentMode: 'BALANCE' } });
+    const supplier = await prisma.supplier.create({ data: { name: 'Фортуна', code: 'F1', trackBalance, paymentMode: 'BALANCE', ...(trackBalance && { balance: 5000, balanceAt: new Date() }) } });
     const customer = await prisma.customer.create({ data: { first_name: 'x' } });
     const order = await prisma.order.create({
-      data: { originalId: '777', customerId: customer.id, supplierId: supplier.id, ttnMode: 'SUPPLIER_TTN', autoOrder: true }
+      data: { originalId: '777', items: { create: { quantity: 1, price: 1500, purchasePrice: 1250.5, purchaseCheckedAt: new Date(), product: {create: {name:'test',price:1500}} } }, customerId: customer.id, supplierId: supplier.id, ttnMode: 'SUPPLIER_TTN', autoOrder: true }
     });
     const claimed = await orders.claimNext({}, undefined);
     const token = (claimed as unknown as { claimToken: string }).claimToken;

@@ -183,7 +183,11 @@ export default function OrdersPage() {
                 render: o => (
                   <Stack gap={2} align="flex-start">
                     <Group gap={4} wrap="nowrap">
-                      <EnumBadge value={o.taskStatus} map={TASK_STATUS} />
+                      {o.balanceWait ? (
+                        <Tooltip label={o.blockedReason} multiline w={280} withArrow>
+                          <Badge color="orange" variant="light">{o.balanceWait}</Badge>
+                        </Tooltip>
+                      ) : <EnumBadge value={o.taskStatus} map={TASK_STATUS} />}
                       {o.items.some(i => (i.ownStockQty ?? 0) > 0) && (
                         <Tooltip label="Товар есть на нашем складе">
                           <Badge size="xs" color="orange" variant="outline">

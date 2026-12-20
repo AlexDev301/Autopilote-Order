@@ -1,4 +1,5 @@
 import { hasScopes } from '@/modules/api-keys/api-key.scopes';
+import * as funds from '@/modules/suppliers/balance-gate';
 import * as supplierHealth from '@/modules/suppliers/supplier-health';
 import { MISSING_CREDENTIALS, NO_CREDENTIALS_REASON, suppliersMissingCredentials } from '@/modules/suppliers/credentials-gate';
 import { getAdapter } from '@/modules/suppliers/api/registry';
@@ -58,12 +59,16 @@ type OrderWithRelations = Prisma.OrderGetPayload<{ include: typeof include }>;
  * Расшифровываем ПДн для выдачи и подставляем ссылку на файл ТТН.
  * Сырой ответ CRM большой и содержит ПДн - отдаём только по запросу.
  */
-async function present(order: OrderWithRelations, includeRaw = false, includeBuyerReport = false, auth?: AuthContext) {
+async function present(order: OrderWithRelations, includeRaw = false, includeBuyerReport = false, auth?: AuthContext, waits?: Awaited<ReturnType<typeof funds.waiting>>) {
   const readFiles = auth?.type !== 'apiKey' || hasScopes(auth.scopes, ['files:read']);
   // claimToken наружу не отдаём - его получает только BAS в ответе на claim.
   // Отчёт BlackBox (ФИО, невыкупы) - только пользователям панели в карточке задания, не BAS и не в списке
   const { crmPayload, recipientPhoneHash: _h, customer, claimToken: _ct, checkToken: _check, buyerReport, _count, ...rest } = order;
   const { phoneHash: _ph, ...cust } = customer;
+  const reason = blockedReason(order, await buyerCheck.isActive(),
+    order.supplierId !== null && (await suppliersMissingCredentials()).has(order.supplierId));
+  const wait = !reason && order.taskStatus === 'NEW' && order.supplier?.trackBalance && order.supplier.paymentMode === 'BALANCE'
+    ? (waits ?? await funds.waiting([order.id])).get(order.id) : null;
   return {
     ...rest,
     recipientName: decryptOpt(order.recipientName),
@@ -81,11 +86,8 @@ async function present(order: OrderWithRelations, includeRaw = false, includeBuy
       phone: decryptOpt(customer.phone)
     },
     // Почему задание (ещё) не выдаётся BAS - для панели
-    blockedReason: blockedReason(
-      order,
-      await buyerCheck.isActive(),
-      order.supplierId !== null && (await suppliersMissingCredentials()).has(order.supplierId)
-    ),
+    blockedReason: wait ? `${wait.label}. ${wait.reason}` : reason,
+    balanceWait: wait?.label ?? null,
     screenshotCount: _count.files,
     // Ссылка на PDF ТТН: загруженный в S3 файл (подписанная ссылка) или внешний URL
     ttnFileKey: readFiles ? order.ttnFileKey : null,
@@ -198,8 +200,9 @@ export async function list(q: ListOrdersQuery, auth?: AuthContext) {
   return {
     items: await (async () => {
       // Цвет статуса у поставщика - одним запросом на страницу
-      const colors = await supplierStatuses.colorsFor(items);
-      return Promise.all(items.map(async o => ({ ...(await present(o, q.includeRaw, false, auth)), supplierStatusColor: colors.get(o.id) ?? null })));
+      const ids = items.filter(o => o.taskStatus === 'NEW' && o.supplier?.trackBalance && o.supplier.paymentMode === 'BALANCE').map(o => o.id);
+      const [colors, waits] = await Promise.all([supplierStatuses.colorsFor(items), funds.waiting(ids)]);
+      return Promise.all(items.map(async o => ({ ...(await present(o, q.includeRaw, false, auth, waits)), supplierStatusColor: colors.get(o.id) ?? null })));
     })(),
     total,
     page: q.page,
@@ -326,17 +329,9 @@ export async function claimNext(dto: ClaimDto, auth: AuthContext | undefined) {
     ? Prisma.sql`AND (ttn_mode = 'SUPPLIER_TTN'::ttn_mode OR NOT ttn_file_required)` : Prisma.empty;
   const claimToken = crypto.randomUUID();
 
-  const rows = await prisma.$queryRaw<Array<{ id: number }>>`
-    UPDATE orders
-       SET task_status = 'PROCESSING'::task_status,
-           locked_by   = ${lockOwner(auth)},
-           locked_at   = (now() AT TIME ZONE 'UTC'),
-           claim_token = ${claimToken},
-           attempts    = attempts + 1,
-           error_message = NULL,
-           updated_at  = (now() AT TIME ZONE 'UTC')
-     WHERE id = (
-       SELECT id FROM orders
+  const id = await prisma.$transaction(async tx => {
+    const [candidate] = await tx.$queryRaw<{ id: number; supplier_id: number }[]>`
+       SELECT id, supplier_id FROM orders
         WHERE task_status = 'NEW'::task_status
           AND auto_order = true
           AND placement_uncertain = false
@@ -355,6 +350,7 @@ export async function claimNext(dto: ClaimDto, auth: AuthContext | undefined) {
           AND (retry_at IS NULL OR retry_at <= (now() AT TIME ZONE 'UTC'))
           -- Шаблону поставщика нужен логин кабинета, а он не задан - задания ждут (тикет поднимает watchdog)
           AND NOT EXISTS (SELECT 1 FROM supplies s WHERE s.id = orders.supplier_id AND ${MISSING_CREDENTIALS})
+          AND NOT ${funds.WAIT_FOR_FUNDS}
           ${supplierFilter}
           ${fileFilter}
           ${stockFilter}
@@ -362,10 +358,16 @@ export async function claimNext(dto: ClaimDto, auth: AuthContext | undefined) {
         ORDER BY created_at ASC
         LIMIT 1
         FOR UPDATE SKIP LOCKED
-     )
-  RETURNING id`;
-
-  const id = rows[0]?.id;
+    `;
+    if (!candidate || !(await funds.reserve(tx, candidate.id, candidate.supplier_id))) return null;
+    await tx.$executeRaw`
+      UPDATE orders
+         SET task_status = 'PROCESSING'::task_status, locked_by = ${lockOwner(auth)},
+             locked_at = (now() AT TIME ZONE 'UTC'), claim_token = ${claimToken},
+             attempts = attempts + 1, error_message = NULL, updated_at = (now() AT TIME ZONE 'UTC')
+       WHERE id = ${candidate.id}`;
+    return candidate.id;
+  });
   if (!id) return null;
   await assignCommentVariant(id);
   return { ...(await getById(id, false, false, auth)), claimToken };
@@ -463,8 +465,12 @@ export async function heartbeat(
   // Баланс кабинета, прочитанный по ходу работы (до оформления) - сразу виден на странице поставщиков
   const money = moneyFrom({ balance: progress.balance, vars: progress.vars });
   if (money.balance !== null) {
-    const o = await prisma.order.findUnique({ where: { id }, select: { supplierId: true } });
-    await applyMoney(id, o?.supplierId, { charged: null, balance: money.balance });
+    await prisma.$transaction(async tx => {
+      const [o] = await tx.$queryRaw<{supplier_id: number | null}[]>`
+        SELECT supplier_id FROM orders WHERE id = ${id} AND claim_token = ${claimToken}
+          AND task_status = 'PROCESSING' FOR UPDATE`;
+      if (o) await applyMoney(id, o.supplier_id, { charged: null, balance: money.balance }, tx);
+    });
   }
   return { ok: true, lockedUntil: new Date(now.getTime() + env.TASK_LOCK_TIMEOUT_MIN * 60_000) };
 }
@@ -577,7 +583,10 @@ export async function reportPlacement(id: number, dto: PlacementResultDto, auth:
           status: ttnKnown ? 'DELIVERING' : 'CONFIRMED'
         }
       });
-      if (result.count) await crm.enqueueStatus(order, placedStatus, 'placed', tx);
+      if (result.count) {
+        await applyMoney(id, supplierId, moneyFrom(dto), tx, true);
+        await crm.enqueueStatus(order, placedStatus, 'placed', tx);
+      }
       return result;
     });
     if (!count) {
@@ -588,7 +597,6 @@ export async function reportPlacement(id: number, dto: PlacementResultDto, auth:
       throw HttpError.conflict(fresh.taskStatus === 'PROCESSING' ? CLAIM_CONFLICT : `Задание в статусе ${fresh.taskStatus}, ожидался PROCESSING`);
     }
     if (dto.vars) await mergeBasVars(id, dto.vars);
-    await applyMoney(id, dto.supplierId ?? order.supplierId, moneyFrom(dto));
     await attachScreenshots(id, [dto.screenshotKey]);
     if (dto.supplierOrderId) await flagDuplicateSupplierOrderId(id, supplierId, dto.supplierOrderId);
     await supplierHealth.onPlacementSucceeded(supplierId);

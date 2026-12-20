@@ -1,3 +1,4 @@
+import { claimProbe, reportProbe } from './balance-probe';
 import { authenticate } from '@/shared/middlewares/authenticate';
 import { validate } from '@/shared/middlewares/validate';
 import { itemIdParamsSchema, type ItemIdParams } from '@/shared/schemas/search.schemas';
@@ -221,4 +222,20 @@ suppliersRouter.delete('/:id/statuses/:statusId', admin, validate({ params: stat
   const p = req.validated.params as z.infer<typeof statusParams>;
   await supplierStatuses.remove(p.id, p.statusId);
   res.status(204).end();
+});
+
+const probeAuth = authenticate({allow:['apiKey'], scopes:['orders:write','suppliers:credentials','suppliers:read']});
+const probeInput = z.object({supplierId:z.int().positive().optional()});
+const probeResult = z.object({token:z.uuid(),balance:z.string().trim().min(1).max(64)});
+suppliersRouter.post('/balance/claim',probeAuth,validate({body:probeInput}),async(req,res)=>{
+  if (req.auth?.type!=='apiKey') throw HttpError.forbidden('API key required');
+  const probe=await claimProbe(req.auth.apiKeyId,(req.validated.body as z.infer<typeof probeInput>).supplierId);
+  res.setHeader('Cache-Control','no-store');
+  if (!probe) {res.status(204).end(); return;}
+  res.json(probe);
+});
+suppliersRouter.post('/:id/balance/result',probeAuth,validate({params:itemIdParamsSchema,body:probeResult}),async(req,res)=>{
+  if (req.auth?.type!=='apiKey') throw HttpError.forbidden('API key required');
+  const input=req.validated.body as z.infer<typeof probeResult>;
+  res.json(await reportProbe(req.auth.apiKeyId,id(req),input.token,input.balance));
 });

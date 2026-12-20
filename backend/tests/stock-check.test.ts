@@ -186,6 +186,29 @@ describe.skipIf(!HAS_TEST_DB)('База товаров: проверка зад�
     return order;
   }
 
+  it('баланс: приоритет полей каждой строки, количество и автоматическое получение отсутствующей цены',async()=>{
+    const o = await makeOrder('5801',[{sku:'A',qty:2},{sku:'B'},{sku:'C'},{sku:'D'}]);
+    await prisma.supplier.update({where:{id:o.supplierId!},data:{paymentMode:'BALANCE',trackBalance:true,balance:1283.49,balanceAt:new Date()}});
+    base = {
+      A:[product(1,'A','A',0,{price_cost:441.75,price_rrc:500})],
+      B:[product(2,'B','B',0,{price_cost:'0.00',price_rrc:'100,00'})],
+      C:[product(3,'C','C',0,{price_cost:null,price_rrc:'error',price:'200.0000',special:1})],
+      D:[product(4,'D','D',0,{price:null,price_rrc:0,price_cost:-3})]
+    };
+    await stock.runDue();
+    const waiting=await orders.getById(o.id);
+    expect(waiting.items.map(i=>i.purchasePrice?.toString() ?? null)).toEqual(['441.75','100','200',null]);
+    expect(waiting.balanceWait).toBe('Ожидание цены');
+    expect(await orders.claimNext({},undefined)).toBeNull();
+    await prisma.orderItem.updateMany({where:{orderId:o.id,sku:'D'},data:{purchaseCheckedAt:null}});
+    base.D=[product(4,'D','D',0,{price_cost:'100.0000'})];
+    await stock.refreshPurchasePrices();
+    expect((await orders.getById(o.id)).blockedReason).toContain('1283.50');
+    expect(await orders.claimNext({},undefined)).toBeNull();
+    await suppliersSvc.setBalance(o.supplierId!,1283.50);
+    expect((await orders.claimNext({},undefined))?.id).toBe(o.id);
+  });
+
   it('непроверенное задание BAS не получает; без остатков - уходит BAS, артикул уточнён по базе', async () => {
     // В CRM в артикуле модель «MODEL-1», верный артикул в базе - «ART-100»
     base = { 'MODEL-1': [product(42, 'ART-100', 'MODEL-1', 0, { quantity: '7' })] };

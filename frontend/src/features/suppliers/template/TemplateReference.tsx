@@ -25,23 +25,25 @@ export function TemplateReference({ meta }: { meta: TemplatesMeta }) {
             onChange={e => setFilter(e.currentTarget.value)}
           />
         </Group>
-        <Table.ScrollContainer minWidth={560}>
+        <Table.ScrollContainer minWidth={640} type="native">
           <Table>
             <Table.Thead>
               <Table.Tr>
-                <Table.Th>Ключ</Table.Th>
+                <Table.Th w={260}>Ключ</Table.Th>
                 <Table.Th>Что это</Table.Th>
-                <Table.Th>Пример</Table.Th>
+                <Table.Th w="28%">Пример</Table.Th>
               </Table.Tr>
             </Table.Thead>
             <Table.Tbody>
               {sources.map(s => (
                 <Table.Tr key={s.key}>
-                  <Table.Td>
+                  <Table.Td style={{ whiteSpace: 'nowrap' }}>
                     <CopyValue value={s.key} />
                   </Table.Td>
-                  <Table.Td>{s.label}</Table.Td>
-                  <Table.Td c="dimmed">{s.example ?? '-'}</Table.Td>
+                  <Table.Td style={{ overflowWrap: 'anywhere' }}>{s.label}</Table.Td>
+                  <Table.Td c="dimmed" style={{ overflowWrap: 'anywhere' }}>
+                    {s.example ?? '-'}
+                  </Table.Td>
                 </Table.Tr>
               ))}
             </Table.Tbody>

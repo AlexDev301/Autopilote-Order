@@ -1,4 +1,5 @@
 model Supplier {
+  checkCrmBeforeSubmit Boolean @default(false) @map("check_crm_before_submit")
   id               Int                @id @default(autoincrement())
   name             String?
   // Сопоставление с CRM: ID значения поля «Постачальник» (postacalnik) в SalesDrive

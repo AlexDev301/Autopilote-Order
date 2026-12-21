@@ -51,6 +51,7 @@ const supplierSchema = z.object({
   lookupSupplierId: z.number().int().positive('Больше 0').nullable(),
   paymentMode: z.enum(['NONE', 'BALANCE', 'REQUISITES']),
   paymentNote: z.string().trim().max(2000),
+  checkCrmBeforeSubmit: z.boolean(),
   trackBalance: z.boolean(),
   codRule: z.enum(['template', 'wait', 'skip']),
   codPaymentCrmIds: z.array(z.string()).max(100),
@@ -89,6 +90,7 @@ function SupplierForm({ supplier, onClose }: { supplier?: Supplier; onClose: () 
       lookupSupplierId: supplier?.lookupSupplierId ?? null,
       paymentMode: supplier?.paymentMode ?? 'NONE',
       paymentNote: supplier?.paymentNote ?? '',
+      checkCrmBeforeSubmit: supplier?.checkCrmBeforeSubmit ?? false,
       trackBalance: supplier?.trackBalance ?? false,
       codRule: supplier?.codBalanceRequired == null ? 'template' : supplier.codBalanceRequired ? 'wait' : 'skip',
       codPaymentCrmIds: supplier?.codPaymentCrmIds?.map(String) ?? [],
@@ -131,6 +133,7 @@ function SupplierForm({ supplier, onClose }: { supplier?: Supplier; onClose: () 
         lookupSupplierId: v.lookupSupplierId,
         paymentMode: v.paymentMode,
         paymentNote: v.paymentNote || null,
+        checkCrmBeforeSubmit: v.checkCrmBeforeSubmit,
         trackBalance: v.trackBalance,
         ...(showCod && {
           codBalanceRequired: v.codRule === 'template' ? null : v.codRule === 'wait',
@@ -176,6 +179,17 @@ function SupplierForm({ supplier, onClose }: { supplier?: Supplier; onClose: () 
           onChange={v => form.setFieldValue('lookupSupplierId', typeof v === 'number' ? v : null)}
           error={form.errors.lookupSupplierId}
         />
+        <Switch
+          label="Проверять отказ в CRM перед оформлением"
+          description="Перед нажатием «Оформить» сервис заново запросит заявку в SalesDrive. При отказе снимет задание. Если проверка недоступна, повторит её через 5 минут."
+          {...form.getInputProps('checkCrmBeforeSubmit', { type: 'checkbox' })}
+        />
+        {form.values.checkCrmBeforeSubmit && (
+          <Text size="xs" c="dimmed">
+            Укажите статусы отказа в настройках CRM. Проверка работает даже при выключенном фоновом мониторинге
+            и учитывает его настройку «Учитывать причину отказа». Нужен обновлённый исполнитель.
+          </Text>
+        )}
         <Select
           label="Кто создаёт ТТН"
           data={toSelectData(SUPPLIER_TTN_MODE)}

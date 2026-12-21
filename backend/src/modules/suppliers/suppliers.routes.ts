@@ -15,6 +15,7 @@ import { getAdapter, listAdapters } from './api/registry';
 
 // Приставка артикула и оплата поставщику
 const supplierExtra = {
+  checkCrmBeforeSubmit: z.boolean().optional(),
   // «(OD)» - в нашей базе «Jam331 (OD)», у поставщика «Jam331»: при передаче в BAS приставка убирается. Несколько - через запятую
   skuSuffix: z.string().trim().max(100).nullable().optional(),
   // NONE - при заказе не платим; BALANCE - списывается с баланса у поставщика; REQUISITES - платим по реквизитам

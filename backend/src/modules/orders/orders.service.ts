@@ -1,3 +1,4 @@
+import { checkBeforeSubmit } from './check-before-submit';
 import { hasScopes } from '@/modules/api-keys/api-key.scopes';
 import * as funds from '@/modules/suppliers/balance-gate';
 import * as supplierHealth from '@/modules/suppliers/supplier-health';
@@ -42,7 +43,7 @@ import type {
 const include = {
   customer: true,
   supplier: {
-    select: { id: true, name: true, code: true, crmId: true, ttnMode: true, ttnFileRequired: true, skuSuffix: true, paymentMode: true, paymentNote: true, trackBalance: true, codBalanceRequired: true, codPaymentCrmIds: true }
+    select: { id: true, name: true, code: true, crmId: true, ttnMode: true, ttnFileRequired: true, skuSuffix: true, paymentMode: true, paymentNote: true, trackBalance: true, checkCrmBeforeSubmit: true, codBalanceRequired: true, codPaymentCrmIds: true }
   },
   paymentMethod: { select: { id: true, name: true, crmId: true } },
   deliveryMethod: { select: { id: true, name: true, crmId: true } },
@@ -328,6 +329,10 @@ export async function claimNext(dto: ClaimDto, auth: AuthContext | undefined) {
   // Не выдаём задание с обязательным файлом тому, кто не сможет его прочитать.
   const fileFilter = auth?.type === 'apiKey' && !hasScopes(auth.scopes, ['files:read'])
     ? Prisma.sql`AND (ttn_mode = 'SUPPLIER_TTN'::ttn_mode OR NOT ttn_file_required)` : Prisma.empty;
+  // Older runners do not send an explicit final check and must skip protected suppliers.
+  const capable = dto.supportsCrmRecheck ? Prisma.empty : Prisma.sql`AND NOT EXISTS (
+    SELECT 1 FROM supplies s WHERE s.id = orders.supplier_id AND s.check_crm_before_submit
+  )`;
   const claimToken = crypto.randomUUID();
 
   const id = await prisma.$transaction(async tx => {
@@ -354,6 +359,7 @@ export async function claimNext(dto: ClaimDto, auth: AuthContext | undefined) {
           AND NOT ${funds.WAIT_FOR_FUNDS}
           ${supplierFilter}
           ${fileFilter}
+          ${capable}
           ${stockFilter}
           ${buyerFilter}
         ORDER BY created_at ASC
@@ -442,9 +448,10 @@ export async function assertClaim(id: number, auth: AuthContext | undefined, cla
 export async function heartbeat(
   id: number,
   claimToken: string | undefined,
-  progress: { step?: string; vars?: Record<string, unknown>; balance?: number | string } = {}
+  progress: { beforeSubmit?: boolean; step?: string; vars?: Record<string, unknown>; balance?: number | string } = {}
 ) {
   if (!claimToken) throw HttpError.badRequest('Нужен claimToken (заголовок X-Claim-Token)');
+  if (progress.beforeSubmit) return checkBeforeSubmit(id, claimToken);
   const now = new Date();
   let { count } = await prisma.order.updateMany({
     where: { id, taskStatus: { in: ['PROCESSING', 'TTN_RECEIVED'] }, claimToken },

@@ -378,6 +378,7 @@ export interface Supplier {
   paymentNote: string | null;
   /** Вести баланс кабинета: BAS присылает баланс и списания */
   trackBalance: boolean;
+  checkCrmBeforeSubmit: boolean;
   codBalanceRequired: boolean | null;
   codPaymentCrmIds: number[];
   balanceFreshMin: number;
@@ -490,6 +491,7 @@ export interface SupplierDto {
   paymentMode?: SupplierPaymentMode;
   paymentNote?: string | null;
   trackBalance?: boolean;
+  checkCrmBeforeSubmit?: boolean;
   codBalanceRequired?: boolean | null;
   codPaymentCrmIds?: number[];
   balanceFreshMin?: number;

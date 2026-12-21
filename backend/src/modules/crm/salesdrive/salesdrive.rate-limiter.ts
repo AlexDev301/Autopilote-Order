@@ -22,7 +22,7 @@ const sleep = (ms: number) => new Promise(r => setTimeout(r, ms));
  * Лимитер на основе журнала запросов в БД (переживает перезапуск сервиса).
  * Минутный лимит - ждём слот (не дольше минуты), часовой/суточный - бросаем ошибку.
  */
-export async function acquireSlot(endpoint: string, opts: { manual?: boolean } = {}): Promise<number> {
+export async function acquireSlot(endpoint: string, opts: { manual?: boolean; noWait?: boolean } = {}): Promise<number> {
   for (let attempt = 0; attempt < 3; attempt++) {
     const now = Date.now();
     const [perMin, perHour, perDay] = await Promise.all([
@@ -43,6 +43,7 @@ export async function acquireSlot(endpoint: string, opts: { manual?: boolean } =
     }
     if (perMin >= env.SALESDRIVE_LIMIT_PER_MIN) {
       const at = await retryAt(now - MIN, MIN);
+      if (opts.noWait) throw new CrmRateLimitError('minute', at);
       await sleep(Math.min(Math.max(at.getTime() - Date.now(), 250), MIN));
       continue;
     }

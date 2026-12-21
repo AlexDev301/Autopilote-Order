@@ -47,6 +47,7 @@ export const getOrderQuerySchema = z.object({
 export const claimSchema = z.preprocess(
   v => v ?? {},
   z.object({
+    supportsCrmRecheck: z.boolean().optional(),
     // BAS может брать задания только своего поставщика
     supplierId: z.int().positive().optional()
   })
@@ -164,6 +165,7 @@ export const heartbeatSchema = z.preprocess(
   v => v ?? {},
   z.object({
     claimToken: claimTokenField,
+    beforeSubmit: z.boolean().optional(),
     // Что BAS делает сейчас («Корзина → Удалить товары», «Оформление → Город») - видно в панели
     step: z.string().trim().max(200).optional(),
     // Значения, прочитанные к этому моменту (сливаются с уже присланными)

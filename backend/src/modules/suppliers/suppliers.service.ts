@@ -88,6 +88,7 @@ type SupplierDto = {
   paymentMode?: 'NONE' | 'BALANCE' | 'REQUISITES';
   paymentNote?: string | null;
   trackBalance?: boolean;
+  checkCrmBeforeSubmit?: boolean;
   codBalanceRequired?: boolean | null;
   codPaymentCrmIds?: number[];
   balanceFreshMin?: number;

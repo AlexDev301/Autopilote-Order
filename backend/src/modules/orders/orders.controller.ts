@@ -115,13 +115,14 @@ function actorOf(req: Request): ordersService.OrderActor | undefined {
 }
 
 export const heartbeat: RequestHandler = async (req, res) => {
-  const { claimToken, step, vars, balance } = withToken<{
+  const { claimToken, step, vars, balance, beforeSubmit } = withToken<{
+    beforeSubmit?: boolean;
     claimToken?: string;
     step?: string;
     vars?: Record<string, unknown>;
     balance?: number | string;
   }>(req);
-  res.json(await ordersService.heartbeat(id(req), claimToken, { step, vars, balance }));
+  res.json(await ordersService.heartbeat(id(req), claimToken, { step, vars, balance, beforeSubmit }));
 };
 
 export const fetchTtnPdf: RequestHandler = async (req, res) => {

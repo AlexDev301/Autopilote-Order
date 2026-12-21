@@ -51,7 +51,7 @@ export function isConfigured() {
 }
 
 /** manual - запрос запущен вручную (панель/бот): не может занять резерв суточного лимита */
-export type RequestOptions = { manual?: boolean };
+export type RequestOptions = { manual?: boolean; noWait?: boolean; timeoutMs?: number };
 
 export async function listOrders(params: ListOrdersParams, opts: RequestOptions = {}): Promise<SdListResponse> {
   const endpoint = '/api/order/list/';
@@ -80,7 +80,7 @@ async function getJson(endpoint: string, url: URL, opts: RequestOptions) {
     const res = await fetch(url, {
       method: 'GET',
       headers: { 'X-Api-Key': env.SALESDRIVE_API_KEY, Accept: 'application/json' },
-      signal: AbortSignal.timeout(env.SALESDRIVE_TIMEOUT_MS)
+      signal: AbortSignal.timeout(Math.min(opts.timeoutMs ?? env.SALESDRIVE_TIMEOUT_MS, env.SALESDRIVE_TIMEOUT_MS))
     });
     statusCode = res.status;
     const text = await res.text();

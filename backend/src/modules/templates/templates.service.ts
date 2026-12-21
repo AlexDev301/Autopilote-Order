@@ -310,6 +310,7 @@ export async function save(supplierId: number, dto: SaveTemplateDto, userId?: nu
         name: dto.name ?? last?.name ?? `${kind === 'ORDER' ? VARIANT_LABELS[appliesTo] : KIND_LABELS[kind]} · ${supplier.name ?? supplierId}`,
         version: (last?.version ?? 0) + 1,
         isActive: true,
+        requiresBalance: kind !== 'ORDER' || (dto.requiresBalance ?? true),
         commentTemplate: dto.commentTemplate ?? null,
         searchStartUrl: dto.searchStartUrl ?? null,
         searchUrlTemplate: dto.searchUrlTemplate ?? null,

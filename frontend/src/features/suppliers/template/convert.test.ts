@@ -91,6 +91,13 @@ const stored = {
 describe('storedToDto', () => {
   const dto = storedToDto(stored);
 
+  it('сохраняет отказ от оплаты с баланса только у шаблона оформления', () => {
+    expect(dto.requiresBalance).toBe(true);
+    expect(storedToDto({ ...stored, kind: 'ORDER', requiresBalance: false }).requiresBalance).toBe(false);
+    expect(storedToDto({ ...stored, kind: 'TTN' })).not.toHaveProperty('requiresBalance');
+    expect(emptyTemplate('STATUS', 'Test')).not.toHaveProperty('requiresBalance');
+  });
+
   it('сортирует формы и шаги по sortOrder', () => {
     expect(dto.forms.map(f => f.name)).toEqual(['Вход', 'Оформление']);
     expect(dto.forms[0]?.steps.map(s => s.name)).toEqual(['Логин', 'Пароль']);

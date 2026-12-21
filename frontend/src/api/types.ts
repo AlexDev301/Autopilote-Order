@@ -378,6 +378,11 @@ export interface Supplier {
   paymentNote: string | null;
   /** Вести баланс кабинета: BAS присылает баланс и списания */
   trackBalance: boolean;
+  codBalanceRequired: boolean | null;
+  codPaymentCrmIds: number[];
+  balanceFreshMin: number;
+  balanceRetryMin: number;
+  mutedBalanceAlerts: string[];
   balanceAlertThreshold: string | null;
   /** Последний баланс от исполнителя (Decimal строкой) и когда прочитан */
   balance: string | null;
@@ -483,6 +488,11 @@ export interface SupplierDto {
   paymentMode?: SupplierPaymentMode;
   paymentNote?: string | null;
   trackBalance?: boolean;
+  codBalanceRequired?: boolean | null;
+  codPaymentCrmIds?: number[];
+  balanceFreshMin?: number;
+  balanceRetryMin?: number;
+  mutedBalanceAlerts?: string[];
   balanceAlertThreshold?: number | null;
   commentVariants?: string[];
   commentRotate?: boolean;
@@ -573,6 +583,7 @@ export interface TemplatePopup {
 
 /** Тело PUT /suppliers/:id/template */
 export interface SaveTemplateDto {
+  requiresBalance?: boolean;
   appliesTo?: TemplateVariant;
   name?: string;
   commentTemplate?: string | null;
@@ -587,6 +598,8 @@ export interface SaveTemplateDto {
 /** Как поле хранится в БД: необязательные поля приходят как null */
 type Stored<T> = { [K in keyof T]-?: undefined extends T[K] ? Exclude<T[K], undefined> | null : T[K] };
 export interface StoredTemplate {
+  kind?: MonitorKind | 'ORDER';
+  requiresBalance?: boolean;
   id: number;
   name: string;
   supplierId: number;

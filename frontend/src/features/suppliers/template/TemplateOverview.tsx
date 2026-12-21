@@ -15,6 +15,12 @@ export function TemplateOverview({ dto, meta }: { dto: SaveTemplateDto; meta?: T
       <Card>
         <Table variant="vertical" layout="fixed" withTableBorder={false}>
           <Table.Tbody>
+            {dto.requiresBalance !== undefined && (
+              <Table.Tr>
+                <Table.Th>Оплата с баланса</Table.Th>
+                <Table.Td>{dto.requiresBalance ? 'По настройкам поставщика' : 'Не требуется'}</Table.Td>
+              </Table.Tr>
+            )}
             <Table.Tr>
               <Table.Th w={220}>Комментарий поставщику</Table.Th>
               <Table.Td ff="monospace">{dto.commentTemplate ?? '-'}</Table.Td>

@@ -1,4 +1,4 @@
-import { Alert, Anchor, Button, Group, JsonInput, List, Select, Stack, Text } from '@mantine/core';
+import { Alert, Anchor, Button, Group, JsonInput, List, Select, Stack, Switch, Text } from '@mantine/core';
 import { useWindowEvent } from '@mantine/hooks';
 import { modals } from '@mantine/modals';
 import { IconAlertTriangle, IconDeviceFloppy, IconRestore } from '@tabler/icons-react';
@@ -75,6 +75,15 @@ export function TemplateEditor({
   const [text, setText] = useState(draftText ?? baseJson);
   const [parseError, setParseError] = useState<string | null>(null);
   const dirty = text !== baseJson;
+  // The switch and the JSON editor share a single draft. Never rewrite invalid input.
+  const draft = useMemo(() => {
+    try {
+      const value = JSON.parse(text) as SaveTemplateDto;
+      return value && typeof value === 'object' && !Array.isArray(value) ? value : null;
+    } catch {
+      return null;
+    }
+  }, [text]);
   useEffect(() => {
     onTextChange?.(dirty ? text : null);
   }, [text, dirty, onTextChange]);
@@ -106,6 +115,7 @@ export function TemplateEditor({
       // Обзор вариантов, версии и чек-лист зависят от нового шаблона
       void queryClient.invalidateQueries({ queryKey: qk.suppliers.templates(supplierId) });
       void queryClient.invalidateQueries({ queryKey: qk.settings.checklist });
+      void queryClient.invalidateQueries({ queryKey: qk.orders.all });
     },
     meta: { successMessage: `Шаблон «${TEMPLATE_VARIANT[variant].label}» сохранён как новая версия`, silentError: true }
   });
@@ -200,6 +210,24 @@ export function TemplateEditor({
             </List>
           )}
         </Alert>
+      )}
+      {!isMonitorSlot(variant) && (
+        <Switch
+          label="Требуется оплата с баланса"
+          description={
+            !draft
+              ? 'Исправьте JSON, чтобы изменить настройку.'
+              : 'Снимите галочку, если поставщик не списывает деньги при оформлении, например при наложенном платеже. Настройка действует на все заказы этого шаблона. Для проверки нужны учёт баланса и оплата с баланса в карточке поставщика.'
+          }
+          checked={draft?.requiresBalance !== false}
+          disabled={!isAdmin || !draft || save.isPending}
+          onChange={event => {
+            if (!draft) return;
+            setText(toJson({ ...draft, requiresBalance: event.currentTarget.checked }));
+            setParseError(null);
+            save.reset();
+          }}
+        />
       )}
       <JsonInput
         value={text}

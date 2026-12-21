@@ -21,8 +21,9 @@ export async function syncBalanceAlerts(id?: number) {
                (s.balance_alerted_at IS NOT NULL) AS alerted
         FROM supplies s
         WHERE ${id === undefined ? Prisma.empty : Prisma.sql`s.id = ${id} AND`} (
-          (s.balance_alerted_at IS NOT NULL AND (NOT s.track_balance OR s.balance_alert_threshold IS NULL))
-          OR (s.track_balance AND s.balance_alert_threshold IS NOT NULL AND ${FRESH} AND NOT ${BUSY}
+          (s.balance_alerted_at IS NOT NULL AND (NOT s.track_balance OR s.balance_alert_threshold IS NULL OR 'threshold' = ANY(s.muted_balance_alerts)))
+          OR (s.track_balance AND s.balance_alert_threshold IS NOT NULL AND NOT ('threshold' = ANY(s.muted_balance_alerts))
+              AND ${FRESH} AND NOT ${BUSY}
               AND (s.balance <= s.balance_alert_threshold) <> (s.balance_alerted_at IS NOT NULL))
         )
         ORDER BY s.id FOR NO KEY UPDATE OF s`;

@@ -42,7 +42,7 @@ import type {
 const include = {
   customer: true,
   supplier: {
-    select: { id: true, name: true, code: true, crmId: true, ttnMode: true, ttnFileRequired: true, skuSuffix: true, paymentMode: true, paymentNote: true, trackBalance: true }
+    select: { id: true, name: true, code: true, crmId: true, ttnMode: true, ttnFileRequired: true, skuSuffix: true, paymentMode: true, paymentNote: true, trackBalance: true, codBalanceRequired: true, codPaymentCrmIds: true }
   },
   paymentMethod: { select: { id: true, name: true, crmId: true } },
   deliveryMethod: { select: { id: true, name: true, crmId: true } },
@@ -360,10 +360,12 @@ export async function claimNext(dto: ClaimDto, auth: AuthContext | undefined) {
         LIMIT 1
         FOR UPDATE SKIP LOCKED
     `;
-    if (!candidate || !(await funds.reserve(tx, candidate.id, candidate.supplier_id))) return null;
+    if (!candidate) return null;
+    const policy = await funds.reserve(tx, candidate.id, candidate.supplier_id);
+    if (!policy) return null;
     await tx.$executeRaw`
       UPDATE orders
-         SET task_status = 'PROCESSING'::task_status, locked_by = ${lockOwner(auth)},
+         SET task_status = 'PROCESSING'::task_status, balance_exempt = ${policy.balanceExempt}, locked_by = ${lockOwner(auth)},
              locked_at = (now() AT TIME ZONE 'UTC'), claim_token = ${claimToken},
              attempts = attempts + 1, error_message = NULL, updated_at = (now() AT TIME ZONE 'UTC')
        WHERE id = ${candidate.id}`;
@@ -586,7 +588,9 @@ export async function reportPlacement(id: number, dto: PlacementResultDto, auth:
         }
       });
       if (result.count) {
-        await applyMoney(id, supplierId, placementMoney, tx, true);
+        // A no-debit placement without a reading must not invalidate a still valid balance.
+        const mayDebit = !order.balanceExempt || supplierId !== order.supplierId || Boolean(placementMoney.charged);
+        await applyMoney(id, supplierId, placementMoney, tx, mayDebit);
         await crm.enqueueStatus(order, placedStatus, 'placed', tx);
       }
       return result;

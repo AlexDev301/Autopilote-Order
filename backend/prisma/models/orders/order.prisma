@@ -30,6 +30,7 @@ model Order {
   // Токен выдачи задания: генерируется в claim, BAS передаёт его во всех отчётах (X-Claim-Token).
   // Только тот поток BAS, что взял задание, может его закрыть.
   claimToken String?    @map("claim_token")
+  balanceExempt Boolean @default(false) @map("balance_exempt")
   // Кто снял задание: CRM (сняли «Автозамовлення»), USER (панель/бот), REFUSAL (отказ покупателя)
   canceledBy String?    @map("canceled_by")
   // Поставщика назначили вручную (панель/бот) - синхронизация его не меняет

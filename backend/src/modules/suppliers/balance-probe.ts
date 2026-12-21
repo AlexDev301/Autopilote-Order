@@ -17,13 +17,16 @@ export async function claimProbe(apiKeyId: number, supplierId?: number) {
     WITH candidate AS (
       SELECT s.id FROM supplies s
       WHERE s.track_balance AND s.paused_at IS NULL AND NOT ${BUSY}
-        AND (s.balance_probe_at IS NULL OR s.balance_probe_at <= ${NOW} - interval '2 minutes')
-        AND (s.balance_at IS NULL OR s.balance_at <= ${NOW} - interval '2 minutes')
+        -- A live probe keeps its two-minute lease independently of the polling schedule.
+        AND (s.balance_probe_token IS NULL OR s.balance_probe_at IS NULL OR s.balance_probe_at <= ${NOW} - interval '2 minutes')
         AND (
-          (${TRACKED} AND EXISTS (SELECT 1 FROM orders WHERE orders.supplier_id = s.id AND ${QUEUED} AND ${COST} IS NOT NULL AND ${WAIT_FOR_FUNDS}))
+          (${TRACKED}
+            AND (s.balance_probe_at IS NULL OR s.balance_probe_at <= ${NOW} - make_interval(mins => s.balance_retry_min))
+            AND (s.balance_at IS NULL OR s.balance_at <= ${NOW} - make_interval(mins => s.balance_retry_min))
+            AND EXISTS (SELECT 1 FROM orders WHERE orders.supplier_id = s.id AND ${QUEUED} AND ${COST} IS NOT NULL AND ${WAIT_FOR_FUNDS}))
           OR (${ALERT_ENABLED} AND NOT ${MISSING_CREDENTIALS}
-            AND (s.balance_probe_at IS NULL OR s.balance_probe_at <= ${NOW} - interval '15 minutes')
-            AND (s.balance_at IS NULL OR s.balance_at <= ${NOW} - interval '15 minutes'))
+            AND (s.balance_probe_at IS NULL OR s.balance_probe_at <= ${NOW} - make_interval(mins => s.balance_fresh_min))
+            AND (s.balance_at IS NULL OR s.balance_at <= ${NOW} - make_interval(mins => s.balance_fresh_min)))
         )
         AND EXISTS (SELECT 1 FROM suppliers_templates t JOIN suppliers_forms f ON f."supplierTemplateId"=t.id
           JOIN suppliers_forms_selectors fs ON fs."supplierFormId"=f.id

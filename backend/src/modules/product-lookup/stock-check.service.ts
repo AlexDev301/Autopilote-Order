@@ -11,6 +11,7 @@ import * as calls from '@/modules/calls/call-list.service';
 import { policyForSupplierId } from '@/modules/orders/ttn-policy';
 import * as ttnPdf from '@/modules/orders/ttn-pdf.service';
 
+import { NOW, REQUIRES_BALANCE, TRACKED } from '@/modules/suppliers/balance-gate';
 import * as baseSupplier from './base-supplier';
 import { type BaseProduct, isConfigured, isSearchable, lookup, ProductLookupError } from './product-lookup.client';
 
@@ -560,17 +561,16 @@ export async function stopStockChecker() {
 // Обновляем только цену, без повторного решения по складу или переназначения поставщика.
 export async function refreshPurchasePrices() {
   if (!isEnabled()) return;
+  const due = await prisma.$queryRaw<{ id: number }[]>`
+    SELECT i.id FROM order_items i JOIN orders ON orders.id = i.order_id JOIN supplies s ON s.id = orders.supplier_id
+    WHERE orders.task_status = 'NEW' AND orders.auto_order AND orders.refused_at IS NULL AND orders.stock_checked_at IS NOT NULL
+      AND ${TRACKED} AND ${REQUIRES_BALANCE}
+      AND (i.purchase_checked_at IS NULL OR i.purchase_checked_at < ${NOW} - interval '30 minutes'
+        OR (i.purchase_price IS NULL AND i.purchase_checked_at < ${NOW} - interval '2 minutes'))
+    ORDER BY i.purchase_checked_at ASC NULLS FIRST, i.id LIMIT 100`;
+  if (!due.length) return;
   const rows = await prisma.orderItem.findMany({
-    where: {
-      order: { taskStatus: 'NEW', autoOrder: true, refusedAt: null, stockCheckedAt: { not: null },
-        supplier: { trackBalance: true, paymentMode: 'BALANCE' } },
-      OR: [
-        { purchaseCheckedAt: null },
-        { purchasePrice: null, purchaseCheckedAt: { lt: new Date(Date.now() - 2 * 60_000) } },
-        { purchaseCheckedAt: { lt: new Date(Date.now() - 30 * 60_000) } }
-      ]
-    },
-    orderBy: [{ purchaseCheckedAt: { sort: 'asc', nulls: 'first' } }, {id:'asc'}], take: 100,
+    where: { id: { in: due.map(row => row.id) }, order: { taskStatus: 'NEW' } },
     select: { id: true, sku: true, baseProductId: true, purchaseCheckedAt: true, product: {select:{article:true}},
       order: {select:{supplier:{select:{lookupSupplierId:true}}}} }
   });

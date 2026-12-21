@@ -252,6 +252,7 @@ export const saveTemplateSchema = z.object({
   kind: templateKindSchema.default('ORDER'),
   // ALWAYS - универсальный; OWN_TTN / OWN_TTN_FILE / SUPPLIER_TTN - отдельный сценарий для варианта отправки
   appliesTo: templateVariantSchema.default('ALWAYS'),
+  requiresBalance: z.boolean().optional(),
   name: z.string().trim().min(1).max(120).optional(),
   // Шаблон комментария поставщику: "Заказ {{order.crmId}}, НП {{delivery.city}} {{delivery.branch}}"
   commentTemplate: z.string().max(2000).nullable().optional(),

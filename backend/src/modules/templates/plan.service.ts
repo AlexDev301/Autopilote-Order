@@ -159,6 +159,15 @@ export async function buildPlan(orderId: number, auth?: AuthContext, opts: { kin
     kind === 'ORDER'
       ? await findForOrder(order.supplierId, order.ttnMode, order.ttnFileRequired)
       : await findActive(order.supplierId, 'ALWAYS', kind);
+  const method = order.paymentMethod?.crmId;
+  const codRule = method && supplier.codPaymentCrmIds.includes(method) ? supplier.codBalanceRequired : null;
+  const requiresBalance = codRule ?? t?.requiresBalance ?? true;
+  // Do not let a template edit switch an exempt claim to a paid checkout after reservation.
+  if (kind === 'ORDER' && order.taskStatus === 'PROCESSING' && order.balanceExempt && requiresBalance) {
+    throw HttpError.conflict('После выдачи задания изменились условия оплаты шаблона. Запросите задание заново.');
+  }
+  const paymentMode = kind === 'ORDER' && !requiresBalance && supplier.paymentMode === 'BALANCE'
+    ? 'NONE' : supplier.paymentMode;
   if (!t && kind !== 'ORDER') {
     warnings.push(`У поставщика нет шаблона «${KIND_LABELS[kind]}»`);
   } else if (!t) {
@@ -277,7 +286,7 @@ export async function buildPlan(orderId: number, auth?: AuthContext, opts: { kin
     'delivery.methodId': order.deliveryMethod ? String(order.deliveryMethod.crmId) : null,
     'payment.method': order.paymentMethod?.name ?? null,
     'payment.methodId': order.paymentMethod ? String(order.paymentMethod.crmId) : null,
-    'supplier.paymentMode': supplier.paymentMode,
+    'supplier.paymentMode': paymentMode,
     'supplier.paymentNote': supplier.paymentNote,
     'credentials.login': credentials?.login ?? null,
     'credentials.password': credentials?.password ?? null
@@ -306,7 +315,7 @@ export async function buildPlan(orderId: number, auth?: AuthContext, opts: { kin
   const whenCtx = {
     deliveryCrmId: order.deliveryMethod?.crmId ?? null,
     paymentCrmId: order.paymentMethod?.crmId ?? null,
-    supplierPayment: supplier.paymentMode,
+    supplierPayment: paymentMode,
     deliveryKind: order.deliveryKind,
     values: base
   };
@@ -534,7 +543,7 @@ export async function buildPlan(orderId: number, auth?: AuthContext, opts: { kin
     // Доставка и оплата заказа (с группами из настроек) и оплата поставщику - для отладки условий IF
     delivery: { method: base['delivery.method'], methodId: order.deliveryMethod?.crmId ?? null, groups: groupKeys(groups.delivery, order.deliveryMethod?.crmId) },
     payment: { method: base['payment.method'], methodId: order.paymentMethod?.crmId ?? null, groups: groupKeys(groups.payment, order.paymentMethod?.crmId) },
-    supplierPayment: { mode: supplier.paymentMode, note: supplier.paymentNote },
+    supplierPayment: { mode: paymentMode, note: supplier.paymentNote },
     // Учёт баланса включён: BAS читает баланс и списание (READ в переменные balance / charged) и шлёт в отчёте
     trackBalance: supplier.trackBalance,
     // Ожидаемая корзина (для VERIFY_CART и своей сверки)

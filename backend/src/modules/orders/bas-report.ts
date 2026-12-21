@@ -55,9 +55,9 @@ export async function applyMoney(
   supplierId: number | null | undefined,
   money: { charged: number | null; balance: number | null },
   db: Prisma.TransactionClient = prisma,
-  placed = false
+  invalidateMissingBalance = false
 ) {
-  if (placed && supplierId && money.balance === null) {
+  if (invalidateMissingBalance && supplierId && money.balance === null) {
     await db.supplier.updateMany({where: {id: supplierId, trackBalance: true, paymentMode: 'BALANCE'},
       data: {balanceAt: null, balanceProbeAt: null, balanceProbeToken: null}});
   }

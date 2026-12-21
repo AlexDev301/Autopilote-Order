@@ -88,6 +88,11 @@ type SupplierDto = {
   paymentMode?: 'NONE' | 'BALANCE' | 'REQUISITES';
   paymentNote?: string | null;
   trackBalance?: boolean;
+  codBalanceRequired?: boolean | null;
+  codPaymentCrmIds?: number[];
+  balanceFreshMin?: number;
+  balanceRetryMin?: number;
+  mutedBalanceAlerts?: string[];
   balanceAlertThreshold?: number | null;
   commentVariants?: string[];
   commentRotate?: boolean;
@@ -127,7 +132,15 @@ async function recheckForLookupIds(ids: number[]) {
   });
 }
 
+function validateCod(dto: SupplierDto, before?: SupplierRow) {
+  const rule = dto.codBalanceRequired === undefined ? before?.codBalanceRequired : dto.codBalanceRequired;
+  if (rule != null && !(dto.codPaymentCrmIds ?? before?.codPaymentCrmIds)?.length) {
+    throw HttpError.badRequest('Выберите в SalesDrive способы оплаты для наложенного платежа');
+  }
+}
+
 export async function create(dto: SupplierDto & { name: string }) {
+  validateCod(dto);
   await assertLookupIdFree(dto.lookupSupplierId);
   const created = await prisma.supplier.create({ data: dto });
   if (created.lookupSupplierId) await recheckForLookupIds([created.lookupSupplierId]);
@@ -136,6 +149,7 @@ export async function create(dto: SupplierDto & { name: string }) {
 
 export async function update(id: number, dto: SupplierDto) {
   const before = await findOrThrow(id);
+  validateCod(dto, before);
   await assertLookupIdFree(dto.lookupSupplierId, id);
   const gateChanged = (dto.trackBalance !== undefined && dto.trackBalance !== before.trackBalance)
     || (dto.paymentMode !== undefined && dto.paymentMode !== before.paymentMode);

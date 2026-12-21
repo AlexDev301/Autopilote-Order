@@ -15,6 +15,7 @@ model SupplierTemplate {
   // Вид: ORDER - оформление заказа; STATUS - проверка статуса заказа у поставщика; TTN - поиск ТТН поставщика.
   // У STATUS и TTN appliesTo всегда ALWAYS
   kind            TemplateKind   @default(ORDER)
+  requiresBalance Boolean @default(true) @map("requires_balance")
   // Шаблон комментария для поставщика, напр. "Заказ {{order.crmId}}, предоплата {{order.prepaymentAmount}}"
   commentTemplate String?        @map("comment_template")
   // Поиск товара: стартовая страница, с которой BAS начинает поиск

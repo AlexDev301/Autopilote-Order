@@ -5,6 +5,7 @@ import {
   Divider,
   Group,
   JsonInput,
+  MultiSelect,
   NumberInput,
   PasswordInput,
   Select,
@@ -17,12 +18,12 @@ import {
 import { useForm } from '@mantine/form';
 import { modals } from '@mantine/modals';
 import { IconInfoCircle, IconPlus, IconTrash } from '@tabler/icons-react';
-import { useMutation, useQueryClient } from '@tanstack/react-query';
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { zod4Resolver } from 'mantine-form-zod-resolver';
 import { z } from 'zod';
 
 import { qk } from '@/api/query-keys';
-import { suppliersApi } from '@/api/services';
+import { dictionariesApi, suppliersApi } from '@/api/services';
 import type { Supplier, SupplierDto, SupplierTtnMode } from '@/api/types';
 import { getFieldErrors } from '@/lib/errors';
 import { SUPPLIER_TTN_MODE, toSelectData } from '@/lib/labels';
@@ -31,6 +32,13 @@ const optionalUrl = z
   .string()
   .trim()
   .refine(v => v === '' || /^https?:\/\/\S+$/i.test(v), 'Ссылка должна начинаться с http:// или https://');
+
+const balanceAlerts = [
+  ['unknown', 'Нужно проверить баланс'],
+  ['low', 'Не хватает денег на заказ'],
+  ['price', 'Нет закупочной цены'],
+  ['threshold', 'Остаток достиг порога предупреждения']
+] as const;
 
 const supplierSchema = z.object({
   name: z.string().trim().min(2, 'Минимум 2 символа').max(120),
@@ -44,11 +52,18 @@ const supplierSchema = z.object({
   paymentMode: z.enum(['NONE', 'BALANCE', 'REQUISITES']),
   paymentNote: z.string().trim().max(2000),
   trackBalance: z.boolean(),
+  codRule: z.enum(['template', 'wait', 'skip']),
+  codPaymentCrmIds: z.array(z.string()).max(100),
+  balanceFreshMin: z.number().int().min(1).max(1440),
+  balanceRetryMin: z.number().int().min(1).max(1440),
+  mutedBalanceAlerts: z.array(z.string()),
   balanceAlertThreshold: z.string().trim().regex(/^(?:[0-9]{1,12}(?:[.,][0-9]{1,2})?)?$/, 'Укажите сумму от 0 с точностью до копейки'),
   commentRotate: z.boolean(),
   commentVariants: z.array(z.string().trim().max(2000)).max(30),
   failStreakLimit: z.number().int().min(1, 'От 1').max(100, 'До 100').nullable(),
   status: z.boolean()
+}).refine(v => !v.trackBalance || v.paymentMode !== 'BALANCE' || v.codRule === 'template' || v.codPaymentCrmIds.length > 0, {
+  path: ['codPaymentCrmIds'], message: 'Выберите хотя бы один способ оплаты из SalesDrive'
 });
 type SupplierFormValues = z.infer<typeof supplierSchema>;
 
@@ -75,6 +90,11 @@ function SupplierForm({ supplier, onClose }: { supplier?: Supplier; onClose: () 
       paymentMode: supplier?.paymentMode ?? 'NONE',
       paymentNote: supplier?.paymentNote ?? '',
       trackBalance: supplier?.trackBalance ?? false,
+      codRule: supplier?.codBalanceRequired == null ? 'template' : supplier.codBalanceRequired ? 'wait' : 'skip',
+      codPaymentCrmIds: supplier?.codPaymentCrmIds?.map(String) ?? [],
+      balanceFreshMin: supplier?.balanceFreshMin ?? 15,
+      balanceRetryMin: supplier?.balanceRetryMin ?? 2,
+      mutedBalanceAlerts: supplier?.mutedBalanceAlerts ?? [],
       balanceAlertThreshold: supplier?.balanceAlertThreshold ?? '',
       commentRotate: supplier?.commentRotate ?? false,
       commentVariants: supplier?.commentVariants.length ? supplier.commentVariants : [''],
@@ -83,6 +103,19 @@ function SupplierForm({ supplier, onClose }: { supplier?: Supplier; onClose: () 
     },
     validate: zod4Resolver(supplierSchema)
   });
+
+  const showCod = form.values.trackBalance && form.values.paymentMode === 'BALANCE';
+  const paymentMethods = useQuery({
+    queryKey: qk.dictionaries.payment,
+    queryFn: dictionariesApi.paymentMethods,
+    enabled: showCod && form.values.codRule !== 'template'
+  });
+  const methodOptions = (paymentMethods.data ?? [])
+    .filter(method => method.crmId != null && method.crmId > 0)
+    .map(method => ({ value: String(method.crmId), label: `${method.name} · ID ${method.crmId}` }));
+  for (const value of form.values.codPaymentCrmIds) {
+    if (!methodOptions.some(m => m.value === value)) methodOptions.push({ value, label: `ID ${value}` });
+  }
 
   const save = useMutation({
     mutationFn: (v: SupplierFormValues) => {
@@ -99,6 +132,13 @@ function SupplierForm({ supplier, onClose }: { supplier?: Supplier; onClose: () 
         paymentMode: v.paymentMode,
         paymentNote: v.paymentNote || null,
         trackBalance: v.trackBalance,
+        ...(showCod && {
+          codBalanceRequired: v.codRule === 'template' ? null : v.codRule === 'wait',
+          codPaymentCrmIds: v.codPaymentCrmIds.map(Number)
+        }),
+        balanceFreshMin: v.balanceFreshMin,
+        balanceRetryMin: v.balanceRetryMin,
+        mutedBalanceAlerts: v.mutedBalanceAlerts,
         balanceAlertThreshold: v.trackBalance && v.balanceAlertThreshold.trim()
           ? Number(v.balanceAlertThreshold.trim().replace(',', '.'))
           : null,
@@ -187,22 +227,80 @@ function SupplierForm({ supplier, onClose }: { supplier?: Supplier; onClose: () 
         <Switch
           label="Вести баланс кабинета"
           description={form.values.paymentMode === 'BALANCE'
-            ? 'При включённом учёте для каждого товара берём первую доступную цену из price_cost, price_rrc, price. Если цены нет или средств мало, заказ ждёт в очереди. При выключенном учёте проверка пропускается.'
+            ? 'Для шаблонов с оплатой с баланса берём первую доступную цену из price_cost, price_rrc, price. Если цены нет или средств мало, заказ ждёт в очереди. Для наложенного платежа можно задать исключение ниже.'
             : 'Показывает остаток в кабинете и списания. При выбранном способе оплаты выдача заданий не зависит от остатка.'}
           checked={form.values.trackBalance}
           onChange={e => {
             form.setFieldValue('trackBalance', e.currentTarget.checked);
-            if (!e.currentTarget.checked) form.setFieldValue('balanceAlertThreshold', supplier?.balanceAlertThreshold ?? '');
+            if (!e.currentTarget.checked) {
+              form.setFieldValue('balanceAlertThreshold', supplier?.balanceAlertThreshold ?? '');
+              form.setFieldValue('balanceFreshMin', supplier?.balanceFreshMin ?? 15);
+              form.setFieldValue('balanceRetryMin', supplier?.balanceRetryMin ?? 2);
+            }
           }}
         />
+        {showCod && (
+          <Select
+            label="Наложенный платёж"
+            description="Правило для выбранных способов оплаты имеет приоритет над шаблоном. Для остальных заказов действует настройка шаблона."
+            data={[
+              { value: 'template', label: 'По настройке шаблона' },
+              { value: 'wait', label: 'Ждать достаточного баланса' },
+              { value: 'skip', label: 'Не проверять баланс' }
+            ]}
+            allowDeselect={false}
+            {...form.getInputProps('codRule')}
+          />
+        )}
+        {showCod && form.values.codRule !== 'template' && (
+          <MultiSelect
+            label="Способы наложенного платежа в SalesDrive"
+            description="Выберите только те способы, для которых это правило действует с любой ТТН."
+            data={methodOptions}
+            searchable
+            withAsterisk
+            nothingFoundMessage={paymentMethods.isPending ? 'Загрузка…' : 'Синхронизируйте справочник способов оплаты'}
+            {...form.getInputProps('codPaymentCrmIds')}
+          />
+        )}
         {form.values.trackBalance && (
+          <Stack gap="xs">
+          <Group grow align="flex-start">
+            <NumberInput
+              label="Срок действия баланса, мин"
+              description="Через сколько минут нужен свежий остаток. При заданном пороге также определяет период фоновой проверки."
+              min={1} max={1440} allowDecimal={false} allowNegative={false}
+              {...form.getInputProps('balanceFreshMin')}
+            />
+            {showCod && (
+              <NumberInput
+                label="Повторная проверка, мин"
+                description="Интервал опроса, пока заказ ждёт пополнения. После списания нужен новый остаток сразу."
+                min={1} max={1440} allowDecimal={false} allowNegative={false}
+                {...form.getInputProps('balanceRetryMin')}
+              />
+            )}
+          </Group>
           <TextInput
             label="Предупреждать при остатке, грн"
-            description="Когда остаток равен этой сумме или ниже, придёт один тикет и уведомление в Telegram. Порог не блокирует заказы. Оставьте поле пустым, чтобы отключить."
+            description="При равном или меньшем остатке сработает предупреждение. Порог не блокирует заказы. Пустое поле отключает порог."
             inputMode="decimal"
             placeholder="Например, 1000"
             {...form.getInputProps('balanceAlertThreshold')}
           />
+          <Text size="sm" fw={500}>Уведомления о балансе</Text>
+          <Text size="xs" c="dimmed">Выключите ненужные тикеты и сообщения Telegram. Причина ожидания останется в очереди.</Text>
+          {balanceAlerts.map(([code, label]) => (showCod || code === 'threshold') && (
+            <Switch
+              key={code}
+              label={label}
+              checked={!form.values.mutedBalanceAlerts.includes(code)}
+              onChange={event => form.setFieldValue('mutedBalanceAlerts', event.currentTarget.checked
+                ? form.values.mutedBalanceAlerts.filter(x => x !== code)
+                : [...form.values.mutedBalanceAlerts, code])}
+            />
+          ))}
+          </Stack>
         )}
         <Divider label="Комментарий для поставщика" labelPosition="left" mt="xs" />
         <Switch

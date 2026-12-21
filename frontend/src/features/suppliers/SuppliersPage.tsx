@@ -229,10 +229,10 @@ export default function SuppliersPage() {
                         <Text size="xs" c="dimmed">Порог {formatMoney(s.balanceAlertThreshold)}</Text>
                       )}
                       {s.balanceAlertThreshold != null && s.balance !== null && s.balanceAt &&
-                        Date.now() - Date.parse(s.balanceAt) < 900000 && Number(s.balance) <= Number(s.balanceAlertThreshold) && (
+                        Date.now() - Date.parse(s.balanceAt) < (s.balanceFreshMin ?? 15) * 60000 && Number(s.balance) <= Number(s.balanceAlertThreshold) && (
                           <Badge color="orange" variant="light" size="sm">Низкий баланс</Badge>
                         )}
-                      {(s.paymentMode === 'BALANCE' || s.balanceAlertThreshold != null) && (!s.balanceAt || Date.now() - Date.parse(s.balanceAt) >= 900000) && (
+                      {(s.paymentMode === 'BALANCE' || s.balanceAlertThreshold != null) && (!s.balanceAt || Date.now() - Date.parse(s.balanceAt) >= (s.balanceFreshMin ?? 15) * 60000) && (
                         <Text size="xs" c="orange">Нужен свежий остаток</Text>
                       )}
                       {s.charged30d && s.charged30d.orders > 0 && (

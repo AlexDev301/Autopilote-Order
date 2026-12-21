@@ -47,6 +47,7 @@ export function storedToDto(t: StoredTemplate): SaveTemplateDto {
 
   return {
     name: t.name,
+    ...(!t.kind || t.kind === 'ORDER' ? { requiresBalance: t.requiresBalance ?? true } : {}),
     commentTemplate: t.commentTemplate,
     searchStartUrl: t.searchStartUrl,
     searchUrlTemplate: t.searchUrlTemplate,
@@ -134,6 +135,7 @@ export function emptyTemplate(variant: TemplateSlot, supplierName: string): Save
 
   return {
     name: `${supplierName} · ${VARIANT_NAMES[variant]}`,
+    requiresBalance: true,
     commentTemplate: 'Заказ {{order.crmId}}',
     searchStartUrl: null,
     searchUrlTemplate: null,

@@ -186,6 +186,16 @@ describe.skipIf(!HAS_TEST_DB)('База товаров: проверка зад�
     return order;
   }
 
+  it('шаблон без списания не требует повторного запроса закупочных цен', async () => {
+    const o = await makeOrder('5802', [{ sku: 'COD' }]);
+    await prisma.supplier.update({ where: { id: o.supplierId! }, data: { paymentMode: 'BALANCE', trackBalance: true } });
+    await prisma.supplierTemplate.create({ data: { supplierId: o.supplierId!, name: 'COD', appliesTo: 'SUPPLIER_TTN', requiresBalance: false } });
+    await prisma.order.update({ where: { id: o.id }, data: { stockCheckedAt: new Date() } });
+    await stock.refreshPurchasePrices();
+    expect(calls).toHaveLength(0);
+    expect((await orders.claimNext({}, undefined))?.id).toBe(o.id);
+  });
+
   it('баланс: приоритет полей каждой строки, количество и автоматическое получение отсутствующей цены',async()=>{
     const o = await makeOrder('5801',[{sku:'A',qty:2},{sku:'B'},{sku:'C'},{sku:'D'}]);
     await prisma.supplier.update({where:{id:o.supplierId!},data:{paymentMode:'BALANCE',trackBalance:true,balance:1283.49,balanceAt:new Date()}});

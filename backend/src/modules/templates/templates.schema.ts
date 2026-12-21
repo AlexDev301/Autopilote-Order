@@ -245,7 +245,7 @@ export const formSchema = z.object({
 /** Вариант оформления, к которому относится шаблон (см. templates.service: variantChain) */
 export const templateVariantSchema = z.enum(['ALWAYS', 'OWN_TTN', 'OWN_TTN_FILE', 'SUPPLIER_TTN']);
 // Вид шаблона: оформление заказа / проверка статуса заказа у поставщика / поиск ТТН поставщика
-export const templateKindSchema = z.enum(['ORDER', 'STATUS', 'TTN']);
+export const templateKindSchema = z.enum(['ORDER', 'STATUS', 'TTN', 'CANCEL']);
 
 export const saveTemplateSchema = z.object({
   // ORDER - оформление; STATUS / TTN - мониторинг заказа у поставщика (у них appliesTo только ALWAYS)
@@ -267,8 +267,24 @@ export const saveTemplateSchema = z.object({
   // Всплывающие окна сайта (баннеры, cookies, подписка) - BAS закрывает их, если появились
   popups: z.array(popupSchema).max(30).default([])
 }).refine(t => t.kind === 'ORDER' || t.appliesTo === 'ALWAYS', {
-  message: 'У шаблонов мониторинга (STATUS, TTN) нет вариантов отправки: appliesTo только ALWAYS',
+  message: 'У шаблонов поставщика (STATUS, TTN, CANCEL) нет вариантов отправки: appliesTo только ALWAYS',
   path: ['appliesTo']
+}).superRefine((t, ctx) => {
+  if (t.kind !== 'CANCEL') return;
+  const page = t.forms.at(-1);
+  if (!page) return;
+  const steps = page.steps;
+  const [number, status] = steps;
+  const result = steps.at(-1);
+  if (page.pageType !== 'OTHER' || page.condition !== 'ALWAYS' || t.forms.slice(0, -1).some(f => f.pageType !== 'LOGIN') ||
+      ![4, 5].includes(steps.length) || number?.action !== 'READ' || number.fieldKey !== 'supplierOrderId' ||
+      status?.action !== 'READ' || status.fieldKey !== 'supplierStatus' ||
+      steps.slice(2, -1).some(s => s.action !== 'CLICK' || s.attempts !== 1) ||
+      result?.action !== 'READ' || result.fieldKey !== 'supplierStatus' ||
+      steps.some(s => !s.required || s.condition !== 'ALWAYS' || s.steps?.length) ||
+      ![page.urlPattern, ...steps.map(s => s.selector)].some(v => v?.includes('{{order.supplierOrderId}}'))) {
+    ctx.addIssue({ code: 'custom', path: ['forms'], message: 'Отмена: после необязательного LOGIN добавьте OTHER с {{order.supplierOrderId}} в адресе или селекторе. Обязательные шаги: READ supplierOrderId, READ supplierStatus, CLICK отмены, при необходимости CLICK подтверждения, READ supplierStatus. Без повторов клика.' });
+  }
 });
 
 export const mismatchSchema = z.object({

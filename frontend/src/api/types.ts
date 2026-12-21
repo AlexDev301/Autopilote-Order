@@ -464,6 +464,8 @@ export interface SupplierStatus {
   color: SupplierStatusColor | null;
   key: string;
   crmStatusId: number | null;
+  cancellationBlocked: boolean;
+  canCancel: boolean;
   isCancel: boolean;
   isFinal: boolean;
   seenCount: number;
@@ -528,7 +530,7 @@ export type SelectorType = 'CSS' | 'XPATH';
 export const TEMPLATE_VARIANTS = ['ALWAYS', 'OWN_TTN', 'OWN_TTN_FILE', 'SUPPLIER_TTN'] as const;
 export type TemplateVariant = (typeof TEMPLATE_VARIANTS)[number];
 /** Шаблоны мониторинга заказа у поставщика: статус заказа и ожидание ТТН */
-export const MONITOR_KINDS = ['STATUS', 'TTN'] as const;
+export const MONITOR_KINDS = ['STATUS', 'TTN', 'CANCEL'] as const;
 export type MonitorKind = (typeof MONITOR_KINDS)[number];
 /** Слот шаблона в панели: вариант оформления или вид мониторинга */
 export type TemplateSlot = TemplateVariant | MonitorKind;

@@ -194,6 +194,7 @@ const statusBody = z.object({
   // Статус SalesDrive, который выставить в заявке
   crmStatusId: z.int().positive().nullable().optional(),
   // Поставщик отменил заказ: тикет, Telegram, пометка в панели
+  canCancel: z.boolean().optional(),
   isCancel: z.boolean().optional(),
   // Конечный статус: дальше не проверять
   isFinal: z.boolean().optional()

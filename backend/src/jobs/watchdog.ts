@@ -7,6 +7,7 @@ import { purgeOld as purgeCrmLog } from '@/modules/crm/salesdrive/salesdrive.rat
 import { alarmMissingCrmTtn, alarmStaleMarketplace, failTtnTimeouts, releaseStaleLocks } from '@/modules/orders/orders.service';
 import { run as rotateScreenshots } from '@/modules/files/screenshot-rotation.service';
 import { processDue as fetchDueTtnPdfs } from '@/modules/orders/ttn-pdf.service';
+import { expire as expireCancellations } from '@/modules/orders/cancellation.service';
 import { releaseStaleChecks } from '@/modules/orders/checks.service';
 import { alarmMissingCredentials } from '@/modules/suppliers/credentials-gate';
 
@@ -22,6 +23,7 @@ async function tick() {
     const stale = await releaseStaleLocks();
     // Проверки у поставщика, по которым исполнитель не ответил (следующая уже запланирована)
     await releaseStaleChecks();
+    await expireCancellations();
     // Зависшие на этапе маркетплейса (TTN_RECEIVED) - только тикет, статус не меняется
     await alarmStaleMarketplace();
     const ttn = await failTtnTimeouts();

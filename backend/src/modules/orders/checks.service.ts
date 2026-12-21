@@ -80,6 +80,7 @@ export async function claim(dto: CheckClaimDto, auth: AuthContext | undefined) {
          AND o.supplier_canceled_at IS NULL
          -- Статус и ТТН этого поставщика проверяет сам сервис через API - исполнителю не выдаём
          AND NOT ${API_MONITOR_ON}
+         AND NOT EXISTS (SELECT 1 FROM supplier_cancellations c WHERE c.order_id = o.id AND c.state IN ('PENDING','CLAIMED','AUTHORIZED'))
          AND (o.check_token IS NULL OR o.check_locked_at < ${NOW} - make_interval(mins => ${env.TASK_LOCK_TIMEOUT_MIN}))
          AND ${due}
          ${supplierFilter}
@@ -204,8 +205,9 @@ async function applyStatus(order: CheckedOrder, raw: string, hints?: supplierSta
   // Сравниваем ключи (значение в API), а не названия: название можно переименовать
   const changed = order.supplierStatusCode !== row.key;
   const now = new Date();
-  await prisma.order.update({
-    where: { id: order.id },
+  const updated = await prisma.order.updateMany({
+    where: { id: order.id, supplierCanceledAt: null, supplierOrderId: order.supplierOrderId, placedAt: order.placedAt,
+      NOT: { cancellation: { state: { in: ['PENDING','CLAIMED','AUTHORIZED'] } } } },
     data: {
       supplierStatus: row.name,
       supplierStatusCode: row.key,
@@ -215,7 +217,7 @@ async function applyStatus(order: CheckedOrder, raw: string, hints?: supplierSta
       ...(row.isCancel && changed && { supplierCanceledAt: now })
     }
   });
-  if (!changed) return [] as string[];
+  if (!updated.count || !changed) return [] as string[];
 
   const applied = ['status'];
   if (row.crmStatusId) {

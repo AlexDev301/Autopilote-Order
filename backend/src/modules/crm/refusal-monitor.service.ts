@@ -1,3 +1,4 @@
+import { schedule } from '@/modules/orders/cancellation.service';
 import { env } from '@/config/env';
 import type { RefusalStage, TaskStatus } from '@/generated/prisma/enums';
 import { prisma } from '@/lib/prisma';
@@ -116,6 +117,7 @@ export async function handleRefusal(
     }
   }
 
+  const queued = stage !== 'BEFORE_SUPPLIER' && await schedule(orderId).catch(() => false);
   const supplier = order.supplier?.name ?? 'поставщика';
   const todo: Record<RefusalStage, string> = {
     BEFORE_SUPPLIER: cancel
@@ -135,7 +137,9 @@ export async function handleRefusal(
   await tickets.raise({
     title: `Отказ покупателя: CRM #${order.originalId} - ${ownStock ? 'отправка с нашего склада' : STAGE_LABEL[stage]}`,
     message: [
-      ownStock ? ownStockTodo : todo[stage],
+      ownStock ? ownStockTodo : queued
+        ? 'Запрошена автоматическая отмена. Дождитесь подтверждения, ТТН проверьте отдельно.'
+        : todo[stage],
       info.crmStatusId ? `Статус в CRM: ${info.crmStatusId}` : '',
       info.rejectionReasonId ? `Причина отказа (ID): ${info.rejectionReasonId}` : ''
     ]

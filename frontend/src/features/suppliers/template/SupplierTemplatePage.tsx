@@ -280,7 +280,7 @@ function MonitorTiles({
               <Text fw={600} size="sm">
                 {TEMPLATE_VARIANT[m.kind].label}
               </Text>
-              {byApi ? (
+              {byApi && m.kind !== 'CANCEL' ? (
                 <Badge size="xs" color="blue">
                   через API
                 </Badge>
@@ -295,8 +295,8 @@ function MonitorTiles({
             <Text size="xs" c="dimmed" lh={1.35}>
               {TEMPLATE_VARIANT[m.kind].hint}
             </Text>
-            <Text size="xs" mt={8} fw={500} c={m.template && !byApi ? undefined : 'dimmed'}>
-              {byApi
+            <Text size="xs" mt={8} fw={500} c={m.template && (!byApi || m.kind === 'CANCEL') ? undefined : 'dimmed'}>
+              {byApi && m.kind !== 'CANCEL'
                 ? `шаблон не используется${m.template ? ` (v${m.template.version})` : ''}`
                 : m.template
                   ? `v${m.template.version}`
@@ -428,7 +428,16 @@ function VariantPanel({
         </Alert>
       )}
 
-      {isMonitorSlot(variant) && <MonitorSettings key={variant} supplier={supplier} kind={variant} />}
+      {variant === 'CANCEL' && (
+        <Alert mb="md" color="orange" title="Отмена при отказе покупателя">
+          Включите мониторинг отказов в настройках и укажите статусы отказа в CRM. Одной причины отказа недостаточно. Во вкладке «Статусы поставщика» отметьте
+          «Можно отменить» только до отправки, а «Отмена» — для подтверждённой отмены.
+          Сохранение шаблона включает сценарий для новых отказов. Исполнитель проверит номер и статус
+          перед кликом, затем прочитает итоговый статус. ТТН отдельно не аннулируется.
+          Замените пример адреса и селекторов на данные кабинета поставщика.
+        </Alert>
+      )}
+      {isMonitorSlot(variant) && variant !== 'CANCEL' && <MonitorSettings key={variant} supplier={supplier} kind={variant} />}
       <Tabs value={tab ?? (stored ? 'overview' : 'editor')} onChange={setTab} keepMounted={false}>
         <Tabs.List mb="md">
           <Tabs.Tab value="overview" leftSection={<IconEye size={16} />} disabled={!stored}>
@@ -440,7 +449,7 @@ function VariantPanel({
           <Tabs.Tab value="tester" leftSection={<IconTarget size={16} />}>
             Тестер селекторов
           </Tabs.Tab>
-          {variant === 'STATUS' && (
+          {(variant === 'STATUS' || variant === 'CANCEL') && (
             <Tabs.Tab value="statuses" leftSection={<IconListCheck size={16} />}>
               Статусы поставщика
             </Tabs.Tab>

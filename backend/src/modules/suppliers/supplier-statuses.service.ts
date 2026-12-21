@@ -16,6 +16,7 @@ export type StatusDto = {
   name?: string;
   code?: string;
   crmStatusId?: number | null;
+  canCancel?: boolean;
   isCancel?: boolean;
   isFinal?: boolean;
   color?: StatusColor | null;
@@ -59,6 +60,11 @@ export function statusKey(name: string) {
   return name.trim().toLowerCase().replace(/\s+/g, ' ').replace(/[.!:;,]+$/, '');
 }
 
+export function blockedStatus(raw: string) {
+  return /^(sent|shipped|delivered|completed|returned|cancelled|canceled|accepted:data_gave|відправлен\p{L}*|отправлен\p{L}*|доставлен\p{L}*|передано на пошту|передано на почту|получен\p{L}*|отриман\p{L}*|скасован\p{L}*|отмен[её]н\p{L}*|завершен\p{L}*|повернен\p{L}*)(?:$|[\s:·-])/u.test(statusKey(raw))
+    || /(?:передано на (пошту|почту)|data_gave)/u.test(statusKey(raw));
+}
+
 async function supplierOrThrow(supplierId: number) {
   const s = await prisma.supplier.findUnique({ where: { id: supplierId }, select: { id: true } });
   if (!s) throw HttpError.notFound('Supplier not found');
@@ -81,7 +87,7 @@ export async function list(supplierId: number) {
   });
   const byKey = new Map<string, number>();
   for (const c of counts) byKey.set(c.supplierStatusCode!, c._count._all);
-  return rows.map(r => ({ ...r, ordersNow: byKey.get(r.key) ?? 0 }));
+  return rows.map(r => ({ ...r, cancellationBlocked: blockedStatus(r.code), ordersNow: byKey.get(r.key) ?? 0 }));
 }
 
 const conflict = (code: string) => HttpError.conflict(`Статус со значением «${code}» уже есть`);
@@ -99,6 +105,7 @@ export async function create(supplierId: number, dto: StatusDto & { name: string
         code,
         key: statusKey(code),
         crmStatusId: dto.crmStatusId ?? null,
+        canCancel: !!dto.canCancel && !dto.isCancel && !dto.isFinal && !blockedStatus(code),
         isCancel: dto.isCancel ?? false,
         isFinal: dto.isFinal ?? false,
         color: dto.color ?? null
@@ -122,6 +129,8 @@ export async function update(supplierId: number, statusId: number, dto: StatusDt
         ...(name && { name }),
         ...(code && { code, key: statusKey(code) }),
         crmStatusId: dto.crmStatusId,
+        canCancel: blockedStatus(code || before.code) || (dto.isCancel ?? before.isCancel) || (dto.isFinal ?? before.isFinal)
+          ? false : dto.canCancel ?? (code && statusKey(code) !== before.key ? false : undefined),
         isCancel: dto.isCancel,
         isFinal: dto.isFinal,
         color: dto.color

@@ -1,0 +1,15 @@
+// One request per CRM refusal. A lost response must never cause a second click.
+model SupplierCancellation {
+  orderId         Int      @id @map("order_id")
+  order           Order    @relation(fields: [orderId], references: [id], onDelete: Cascade)
+  supplierId      Int      @map("supplier_id")
+  supplierOrderId String   @map("supplier_order_id")
+  placedAt        DateTime @map("placed_at")
+  templateId      Int      @map("template_id")
+  state           String   @default("PENDING")
+  token           String?
+  owner           String?
+  createdAt       DateTime @default(now()) @map("created_at")
+  @@index([state, createdAt])
+  @@map("supplier_cancellations")
+}

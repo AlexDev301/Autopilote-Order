@@ -39,6 +39,7 @@ enum TemplateKind {
   ORDER
   STATUS
   TTN
+  CANCEL
 
   @@map("template_kind")
 }

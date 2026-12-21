@@ -118,11 +118,12 @@ export const TEMPLATE_VARIANTS: TemplateCondition[] = ['ALWAYS', 'OWN_TTN', 'OWN
 /** Виды шаблонов: оформление и мониторинг заказа у поставщика */
 export const KIND_LABELS: Record<TemplateKind, string> = {
   ORDER: 'Оформление заказа',
+  CANCEL: 'Отмена заказа',
   STATUS: 'Статус заказа у поставщика',
   TTN: 'Ожидание ТТН поставщика'
 };
 /** Какое поле должен прочитать шаблон мониторинга (READ с fieldKey) */
-export const MONITOR_FIELD: Record<Exclude<TemplateKind, 'ORDER'>, string> = { STATUS: 'supplierStatus', TTN: 'ttnNumber' };
+export const MONITOR_FIELD: Record<Exclude<TemplateKind, 'ORDER'>, string> = { CANCEL: 'supplierStatus', STATUS: 'supplierStatus', TTN: 'ttnNumber' };
 
 export const VARIANT_LABELS: Record<TemplateCondition, string> = {
   ALWAYS: 'Универсальный',
@@ -236,7 +237,7 @@ export async function getVariants(supplierId: number) {
 
   // Шаблоны мониторинга заказа у поставщика (не зависят от варианта отправки)
   const monitors = await Promise.all(
-    (['STATUS', 'TTN'] as const).map(async kind => {
+    (['STATUS', 'TTN', 'CANCEL'] as const).map(async kind => {
       const t = await findActive(supplierId, 'ALWAYS', kind);
       return {
         kind,

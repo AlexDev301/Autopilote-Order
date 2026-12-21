@@ -186,6 +186,7 @@ export const suppliersApi = {
       name: string;
       code?: string;
       crmStatusId?: number | null;
+      canCancel?: boolean;
       isCancel?: boolean;
       isFinal?: boolean;
       color?: SupplierStatusColor | null;
@@ -198,6 +199,7 @@ export const suppliersApi = {
       name?: string;
       code?: string;
       crmStatusId?: number | null;
+      canCancel?: boolean;
       isCancel?: boolean;
       isFinal?: boolean;
       color?: SupplierStatusColor | null;

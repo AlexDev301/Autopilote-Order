@@ -103,6 +103,7 @@ export const SUPPLIER_TTN_MODE: Record<SupplierTtnMode, EnumMeta> = {
 
 /** Варианты шаблона поставщика (appliesTo) */
 export const TEMPLATE_VARIANT: Record<TemplateSlot, EnumMeta & { hint: string }> = {
+  CANCEL: { label: 'Отмена заказа', color: 'red', hint: 'При отказе в CRM, только для разрешённых статусов до отправки' },
   STATUS: {
     label: 'Статус заказа',
     color: 'teal',

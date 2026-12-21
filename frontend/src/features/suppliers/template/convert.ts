@@ -171,6 +171,24 @@ function step(name: string, action: TemplateStep['action'], selector: string, va
  * и прочитать статус (STATUS) или ТТН (TTN) из строки этого заказа. Селекторы - примерные.
  */
 function emptyMonitorTemplate(kind: MonitorKind, supplierName: string): SaveTemplateDto {
+  if (kind === 'CANCEL') {
+    return {
+      name: `${supplierName} · Отмена заказа`,
+      commentTemplate: null, searchStartUrl: null, searchUrlTemplate: null, searchQueryTemplate: null,
+      forms: [{
+        name: 'Карточка заказа', pageType: 'OTHER', condition: 'ALWAYS',
+        urlPattern: 'https://site.example/orders/{{order.supplierOrderId}}',
+        steps: [
+          { ...step('Сверить номер заказа', 'READ', '.order-number'), fieldKey: 'supplierOrderId' },
+          { ...step('Проверить статус до отмены', 'READ', '.order-status'), fieldKey: 'supplierStatus' },
+          step('Отменить заказ', 'CLICK', 'button.cancel-order'),
+          step('Подтвердить отмену (удалите шаг, если нет окна)', 'CLICK', 'button.confirm-cancel'),
+          { ...step('Проверить отмену', 'READ', '.order-status'), fieldKey: 'supplierStatus', waitBeforeMs: 1000 }
+        ]
+      }],
+      popups: []
+    };
+  }
   const read =
     kind === 'STATUS'
       ? {

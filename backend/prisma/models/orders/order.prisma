@@ -1,5 +1,6 @@
 // Order = «Задание» из ТЗ: заявка из CRM, которую нужно разместить у поставщика.
 model Order {
+  cancellation SupplierCancellation?
   id              Int     @id @default(autoincrement())
   // ID заявки в CRM (SalesDrive)
   originalId      String  @unique @map("original_id")

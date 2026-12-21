@@ -126,7 +126,12 @@ async function sendOne(id: number, manual = false): Promise<'sent' | 'deferred' 
 
   const row = await prisma.crmOutbox.findUniqueOrThrow({ where: { id } });
   try {
-    await sd.updateOrder(row.crmId, row.data as Record<string, unknown>, { manual });
+    // A late placement or TTN must not replace a refusal while the runner verifies it.
+    const data = { ...(row.data as Record<string, unknown>) };
+    if (row.orderId && data.statusId !== undefined && await prisma.supplierCancellation.count({ where: {
+      orderId: row.orderId, state: { in: ['PENDING', 'CLAIMED', 'AUTHORIZED', 'DONE'] }
+    } })) delete data.statusId;
+    if (Object.keys(data).length) await sd.updateOrder(row.crmId, data, { manual });
     await prisma.crmOutbox.update({
       where: { id: row.id },
       data: { status: 'SENT', sentAt: new Date(), attempts: row.attempts + 1, lastError: null }

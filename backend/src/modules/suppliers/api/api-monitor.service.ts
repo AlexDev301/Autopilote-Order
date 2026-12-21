@@ -46,6 +46,7 @@ async function claimBatch(supplierId: number, limit: number, force: boolean, exc
          AND ${API_MONITOR_ON}
          AND o.supplier_order_id IS NOT NULL
          AND o.supplier_canceled_at IS NULL
+         AND NOT EXISTS (SELECT 1 FROM supplier_cancellations c WHERE c.order_id = o.id AND c.state IN ('PENDING','CLAIMED','AUTHORIZED'))
          AND (${TTN_DUE(force)} OR ${STATUS_DUE(force)})
          ${notIn}
        ORDER BY o.placed_at ASC, o.id ASC

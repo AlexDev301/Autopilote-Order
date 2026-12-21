@@ -107,7 +107,7 @@ export function MonitorSettings({ supplier, kind }: { supplier: Supplier; kind: 
   );
 }
 
-type StatusDraft = Partial<Pick<SupplierStatus, 'name' | 'code' | 'crmStatusId' | 'isCancel' | 'isFinal' | 'color'>>;
+type StatusDraft = Partial<Pick<SupplierStatus, 'name' | 'code' | 'crmStatusId' | 'canCancel' | 'isCancel' | 'isFinal' | 'color'>>;
 type CrmOption = { value: string; label: string };
 
 /**
@@ -144,7 +144,7 @@ const StatusRow = memo(function StatusRow({
             style={{ flex: 1, minWidth: 160 }}
           />
           <ColorSwatch size={10} color={`var(--mantine-color-${autoStatusColor(v)}-6)`} style={{ flexShrink: 0 }} />
-          {!v.crmStatusId && !v.isCancel && !v.isFinal && (
+          {!v.crmStatusId && !v.canCancel && !v.isCancel && !v.isFinal && !s.cancellationBlocked && (
             <Badge size="xs" color="gray" variant="light" style={{ flexShrink: 0 }}>
               не сопоставлен
             </Badge>
@@ -178,6 +178,14 @@ const StatusRow = memo(function StatusRow({
           onChange={val => onDraft(s.id, { crmStatusId: val ? Number(val) : null })}
           disabled={!isAdmin}
           aria-label={`Статус в CRM для «${s.name}»`}
+        />
+      </Table.Td>
+      <Table.Td>
+        <Checkbox
+          checked={v.canCancel && !v.isCancel && !v.isFinal && !s.cancellationBlocked}
+          disabled={!isAdmin || v.isCancel || v.isFinal || s.cancellationBlocked}
+          aria-label={`«${s.name}» - можно отменить`}
+          onChange={e => onDraft(s.id, { canCancel: e.currentTarget.checked })}
         />
       </Table.Td>
       <Table.Td>
@@ -325,6 +333,7 @@ export function SupplierStatuses({ supplierId }: { supplierId: number }) {
       </div>
       <Alert variant="light" color="blue" icon={<IconInfoCircle size={18} />}>
         <Text size="sm">
+          <b>Можно отменить</b> разрешает исполнителю отменить заказ при отказе в CRM. Отмечайте только статусы до отправки.{' '}
           <b>Отмена</b> - тикет оператору (и уведомление в Telegram), пометка «Отменён поставщиком» в задании, статус в
           CRM, если выбран; заказ больше не проверяется. <b>Конечный</b> - заказ дальше не проверяется (например,
           «Отримано»).
@@ -373,7 +382,7 @@ export function SupplierStatuses({ supplierId }: { supplierId: number }) {
           )}
         </Group>
       )}
-      <Table.ScrollContainer minWidth={1350}>
+      <Table.ScrollContainer minWidth={1460}>
         <Table verticalSpacing="xs" striped>
           <Table.Thead>
             <Table.Tr>
@@ -382,6 +391,7 @@ export function SupplierStatuses({ supplierId }: { supplierId: number }) {
               <Table.Th w={110}>Заказов сейчас</Table.Th>
               <Table.Th w={170}>Последний раз</Table.Th>
               <Table.Th w={260}>Статус в CRM</Table.Th>
+              <Table.Th w={110}>Можно отменить</Table.Th>
               <Table.Th w={80}>Отмена</Table.Th>
               <Table.Th w={90}>Конечный</Table.Th>
               <Table.Th w={190}>Цвет</Table.Th>
@@ -391,7 +401,7 @@ export function SupplierStatuses({ supplierId }: { supplierId: number }) {
           <Table.Tbody>
             {statuses.data.length === 0 && (
               <Table.Tr>
-                <Table.Td colSpan={9}>
+                <Table.Td colSpan={10}>
                   <Text size="sm" c="dimmed" ta="center" py="sm">
                     Статусов пока нет: они появятся после первых проверок или добавьте их вручную
                   </Text>

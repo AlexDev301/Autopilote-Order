@@ -591,7 +591,8 @@ export async function reportPlacement(id: number, dto: PlacementResultDto, auth:
         // A no-debit placement without a reading must not invalidate a still valid balance.
         const mayDebit = !order.balanceExempt || supplierId !== order.supplierId || Boolean(placementMoney.charged);
         await applyMoney(id, supplierId, placementMoney, tx, mayDebit);
-        await crm.enqueueStatus(order, placedStatus, 'placed', tx);
+        const refused = await tx.order.count({ where: { id, refusedAt: { not: null } } });
+        if (!refused) await crm.enqueueStatus(order, placedStatus, 'placed', tx);
       }
       return result;
     });
@@ -601,6 +602,11 @@ export async function reportPlacement(id: number, dto: PlacementResultDto, auth:
       const sameOrder = (fresh.supplierOrderId ?? null) === (dto.supplierOrderId ?? null);
       if (sameOrder && ['WAITING_TTN', 'TTN_RECEIVED', 'COMPLETED'].includes(fresh.taskStatus)) return getById(id, false, false, auth);
       throw HttpError.conflict(fresh.taskStatus === 'PROCESSING' ? CLAIM_CONFLICT : `Задание в статусе ${fresh.taskStatus}, ожидался PROCESSING`);
+    }
+    // A refusal may have arrived while the browser was submitting the order.
+    if (dto.supplierOrderId && await prisma.order.count({ where: { id, refusalStage: 'DURING_PLACEMENT', refusedAt: { not: null } } })) {
+      const { schedule } = await import('./cancellation.service');
+      await schedule(id).catch(err => console.error('Не удалось запланировать отмену', id, err));
     }
     if (supplierId && placementMoney.balance !== null) await syncBalanceAlerts(supplierId);
     if (dto.vars) await mergeBasVars(id, dto.vars);

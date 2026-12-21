@@ -95,6 +95,7 @@ model SupplierStatus {
   // Статус SalesDrive, который выставить в заявке при этом статусе
   crmStatusId Int?      @map("crm_status_id")
   // Поставщик отменил заказ: тикет, Telegram, пометка в панели; проверки прекращаются
+  canCancel   Boolean   @default(false) @map("can_cancel")
   isCancel    Boolean   @default(false) @map("is_cancel")
   // Конечный статус (доставлен, получен): дальше не проверять
   isFinal     Boolean   @default(false) @map("is_final")

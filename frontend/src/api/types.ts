@@ -79,6 +79,7 @@ export type FailReason =
   | 'MARKETPLACE_FAILED'
   | 'NO_RESPONSE'
   | 'CART_MISMATCH'
+  | 'PAYMENT_METHOD_MISMATCH'
   | 'ABORTED'
   | 'OTHER';
 

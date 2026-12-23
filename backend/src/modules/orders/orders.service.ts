@@ -632,7 +632,8 @@ export async function reportPlacement(id: number, dto: PlacementResultDto, auth:
   // При противоречивом отчёте приоритет у признаков фактического оформления.
   const money = moneyFrom(dto);
   const uncertain = Boolean(dto.submitted || dto.supplierOrderId?.trim() || money.charged);
-  const canRetry = dto.retryable && !uncertain && !aborted && order.attempts < env.TASK_MAX_ATTEMPTS;
+  // Повтор того же задания без исправления способа оплаты или ТТН не поможет.
+  const canRetry = dto.retryable && !uncertain && !aborted && dto.reason !== 'PAYMENT_METHOD_MISMATCH' && order.attempts < env.TASK_MAX_ATTEMPTS;
   const { count } = await prisma.order.updateMany({
     where: { id, taskStatus: 'PROCESSING', ...owner },
     data: {

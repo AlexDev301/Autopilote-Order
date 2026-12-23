@@ -56,7 +56,7 @@ const optionsByAction: Partial<Record<string, z.ZodType>> = {
   // failReason - шаг-остановка («ОШИБКА: …», ждёт несуществующий #autoorder-stop-order): не удался - это не поломка сайта,
   // а причина. OUT_OF_STOCK / NOT_FOUND / PRICE_CHANGED - исполнитель шлёт unavailable по текущему товару;
   // OTHER - placement {success:false, reason:"OTHER"}. Без failReason - как раньше (template-mismatch, SITE_CHANGED)
-  WAIT_FOR: z.looseObject({ failReason: z.enum(['OUT_OF_STOCK', 'NOT_FOUND', 'PRICE_CHANGED', 'OTHER']).optional() }),
+  WAIT_FOR: z.looseObject({ failReason: z.enum(['OUT_OF_STOCK', 'NOT_FOUND', 'PRICE_CHANGED', 'PAYMENT_METHOD_MISMATCH', 'OTHER']).optional() }),
   READ: z.looseObject({ var: varName.optional(), report: z.boolean().optional() }),
   COUNT: z.looseObject({ var: varName, report: z.boolean().optional() }),
   REPEAT: z.looseObject({
@@ -270,6 +270,25 @@ export const saveTemplateSchema = z.object({
   message: 'У шаблонов поставщика (STATUS, TTN, CANCEL) нет вариантов отправки: appliesTo только ALWAYS',
   path: ['appliesTo']
 }).superRefine((t, ctx) => {
+  // В плане IF без проверки страницы разворачивается в обычные шаги.
+  // Не даём случайно поставить безусловную остановку на все заказы.
+  function validatePaymentStop(steps: StepInput[], path: (string | number)[], guarded: boolean) {
+    steps.forEach((step, i) => {
+      if (step.options?.failReason === 'PAYMENT_METHOD_MISMATCH' &&
+          (t.kind !== 'ORDER' || !guarded || step.action !== 'WAIT_FOR' || step.selector !== '#autoorder-stop-order')) {
+        ctx.addIssue({
+          code: 'custom', path: [...path, i, 'options', 'failReason'],
+          message: 'PAYMENT_METHOD_MISMATCH укажите на шаге WAIT_FOR #autoorder-stop-order внутри IF с условием when.payment в шаблоне оформления'
+        });
+      }
+      if (step.steps) {
+        const when = step.options?.when as { payment?: string[] } | undefined;
+        validatePaymentStop(step.steps, [...path, i, 'steps'], guarded || (step.action === 'IF' && !!when?.payment?.length));
+      }
+    });
+  }
+  t.forms.forEach((form, i) => validatePaymentStop(form.steps, ['forms', i, 'steps'], false));
+
   if (t.kind !== 'CANCEL') return;
   const page = t.forms.at(-1);
   if (!page) return;

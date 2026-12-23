@@ -143,6 +143,18 @@ describe.skipIf(!HAS_TEST_DB)('Поставщик: комментарии по �
     expect(await prisma.ticket.count({ where: { dedupeKey: `supplier:${s.id}:no-credentials`, status: 'OPEN' } })).toBe(0);
   });
 
+  it('неподходящий способ оплаты сохраняется без автоповтора и без паузы поставщика', async () => {
+    const supplier = await prisma.supplier.create({ data: { name: 'Тест', failStreakLimit: 1 } });
+    await order(supplier.id);
+    const task = (await orders.claimNext({}, bas))!;
+    const result = await orders.reportPlacement(task.id, {
+      claimToken: task.claimToken, success: false, reason: 'PAYMENT_METHOD_MISMATCH',
+      retryable: true, error: 'Для способа оплаты «Картка» нужно указать свою ТТН в CRM.'
+    }, bas);
+    expect(result).toMatchObject({ taskStatus: 'FAILED', failReason: 'PAYMENT_METHOD_MISMATCH', retryAt: null });
+    expect(await prisma.supplier.findUniqueOrThrow({ where: { id: supplier.id } })).toMatchObject({ failStreak: 0, pausedAt: null });
+  });
+
   it('после N ошибок подряд поставщик на паузе: задания не выдаются; «нет товара» не считается; возобновление', async () => {
     const s = await prisma.supplier.create({ data: { name: 'П', code: 'P1', failStreakLimit: 2 } });
     for (let i = 0; i < 4; i++) await order(s.id);

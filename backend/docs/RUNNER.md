@@ -192,7 +192,7 @@ loop:
 | `supplierOrderId` | номер заказа у поставщика (из шага `READ` с `fieldKey: "supplierOrderId"`), до 128 символов |
 | `supplierId` | только если заказ оформлен у другого поставщика |
 | `error` | обязательно при `success: false`, до 5000 символов, понятным языком |
-| `reason` | `AUTH_FAILED` (не вошли), `SITE_CHANGED` (нет элемента), `PRICE_CHANGED`, `OUT_OF_STOCK`, `CART_MISMATCH` (корзина не совпала), `ABORTED` (оператор остановил задание вручную), `OTHER` |
+| `reason` | `AUTH_FAILED` (не вошли), `SITE_CHANGED` (нет элемента), `PRICE_CHANGED`, `OUT_OF_STOCK`, `PAYMENT_METHOD_MISMATCH`, `CART_MISMATCH` (корзина не совпала), `ABORTED` (оператор остановил задание вручную), `OTHER` |
 | `retryable` | `true` - временная ошибка (сайт не открылся, таймаут) **и заказ точно не отправлен**: задание вернётся в очередь **с паузой** (`TASK_RETRY_DELAY_SEC` x номер попытки, по умолчанию 5 мин, не больше часа) - сразу повторно не выдаётся |
 
 **Остановили задание вручную** (оператор нажал «Стоп» в исполнителе) - отправьте `placement {success:false, reason:"ABORTED", error:"…"}`.
@@ -422,7 +422,8 @@ run_step(step):
    - `OUT_OF_STOCK` / `NOT_FOUND` / `PRICE_CHANGED` → скриншот → `POST /orders/:id/unavailable {"items": [{"itemId": <текущий товар>, "reason": <failReason>}]}`.
      Текущий товар - тот, для которого выполняется страница товара (`plan.search.items[]`) или блок `FOR_EACH_ITEM`.
      Если шаг не относится к конкретному товару - `placement {success:false, reason:<failReason, NOT_FOUND → OUT_OF_STOCK>, error:"<name шага>"}`;
-   - `OTHER` → `placement {success:false, reason:"OTHER", error:"<name шага>"}` (имя шага - понятная причина: «ОШИБКА: Способ оплаты не Післяплата»).
+   - `PAYMENT_METHOD_MISMATCH` на `WAIT_FOR #autoorder-stop-order` внутри `IF` с `when.payment` означает немедленную остановку. Условие проверяет сервис при построении плана. До действий с корзиной отправьте `placement {success:false, reason:"PAYMENT_METHOD_MISMATCH", retryable:false, error:"<name шага из плана>"}`. Не ждите появления элемента и не отправляйте template-mismatch.
+   - `OTHER` → `placement {success:false, reason:"OTHER", error:"<name шага>"}`.
    Без `failReason` - как п. 1 (`template-mismatch` + `SITE_CHANGED`).
 
 ### 7.5 Всплывающие окна (`plan.popups`)
@@ -704,7 +705,7 @@ loop (между заданиями или отдельным потоком):
 
 ## 15. Справочник
 
-**`failReason` задания:** `AUTH_FAILED`, `SITE_CHANGED`, `PRICE_CHANGED`, `OUT_OF_STOCK`, `CART_MISMATCH`, `OTHER`,
+**`failReason` задания:** `AUTH_FAILED`, `SITE_CHANGED`, `PRICE_CHANGED`, `OUT_OF_STOCK`, `CART_MISMATCH`, `PAYMENT_METHOD_MISMATCH`, `OTHER`,
 `NO_RESPONSE` (нет heartbeat), `TTN_TIMEOUT` (не прислали ТТН за `TTN_TIMEOUT_MIN` или, с шаблоном «Ожидание ТТН», за `ttnWaitHours`), `MARKETPLACE_FAILED`.
 
 **Пауза поставщика:** после N ошибок оформления подряд (настройка поставщика) или вручную сервис перестаёт выдавать задания

@@ -84,6 +84,7 @@ export const FAIL_REASON: Record<FailReason, string> = {
   MARKETPLACE_FAILED: 'Ошибка маркетплейса',
   NO_RESPONSE: 'Исполнитель не отвечает',
   CART_MISMATCH: 'Корзина не совпала с заказом',
+  PAYMENT_METHOD_MISMATCH: 'Не подходит способ оплаты',
   ABORTED: 'Прервано исполнителем',
   OTHER: 'Другое'
 };

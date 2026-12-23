@@ -376,7 +376,7 @@ PATCH принимает `name`, `description`, `scopes`, `allowedIps`, `rateLim
 | `supplierOrderId` | номер заказа у поставщика |
 | `supplierId` | если исполнитель оформил у другого поставщика |
 | `error` | обязателен при `success: false` |
-| `reason` | `AUTH_FAILED`, `SITE_CHANGED`, `PRICE_CHANGED`, `OUT_OF_STOCK`, `CART_MISMATCH` (корзина не совпала с заказом), `OTHER` - попадает в статус заявки в CRM |
+| `reason` | `AUTH_FAILED`, `SITE_CHANGED`, `PRICE_CHANGED`, `OUT_OF_STOCK`, `PAYMENT_METHOD_MISMATCH`, `CART_MISMATCH` (корзина не совпала с заказом), `OTHER` - попадает в статус заявки в CRM |
 | `vars` | переменные исполнителя (как в heartbeat), например `paymentDetails`, `paymentAmount` для оплаты по реквизитам |
 | `charged` | сколько списано с баланса у поставщика за заказ (число или строка «-1 250,50 грн», знак не важен) |
 | `balance` | баланс кабинета после списания; у поставщика с `trackBalance` обновляет его баланс |
@@ -1277,7 +1277,7 @@ POST /orders/:id/marketplace            только если TTN_RECEIVED («А
 
 ### Причины ошибки (`failReason`)
 
-`AUTH_FAILED`, `SITE_CHANGED`, `PRICE_CHANGED`, `OUT_OF_STOCK`, `CART_MISMATCH` (корзина не совпала), `OTHER`, `NO_RESPONSE` (исполнитель пропал), `TTN_TIMEOUT`, `MARKETPLACE_FAILED`.
+`AUTH_FAILED`, `SITE_CHANGED`, `PRICE_CHANGED`, `OUT_OF_STOCK`, `PAYMENT_METHOD_MISMATCH`, `CART_MISMATCH` (корзина не совпала), `OTHER`, `NO_RESPONSE` (исполнитель пропал), `TTN_TIMEOUT`, `MARKETPLACE_FAILED`.
 
 ### Статусы для колонки «Статус автозамовлення» в CRM
 

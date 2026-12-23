@@ -76,7 +76,7 @@ export const placementResultSchema = z
     // Причина ошибки - попадёт в статус заявки в CRM
     // CART_MISMATCH - корзина у поставщика не совпала с заказом (VERIFY_CART), заказ не оформлен
     // ABORTED - исполнитель прервал задание вручную (оператор остановил): FAILED без автоповтора, даже при retryable
-    reason: z.enum(['AUTH_FAILED', 'SITE_CHANGED', 'PRICE_CHANGED', 'OUT_OF_STOCK', 'CART_MISMATCH', 'ABORTED', 'OTHER']).optional(),
+    reason: z.enum(['AUTH_FAILED', 'SITE_CHANGED', 'PRICE_CHANGED', 'OUT_OF_STOCK', 'CART_MISMATCH', 'PAYMENT_METHOD_MISMATCH', 'ABORTED', 'OTHER']).optional(),
     // Значения переменных (READ / COUNT с report=true) - видны в задании в панели
     vars: basVarsSchema.optional(),
     // Сколько списано с баланса в кабинете поставщика за этот заказ и баланс после списания

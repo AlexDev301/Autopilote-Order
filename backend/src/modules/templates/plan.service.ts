@@ -322,6 +322,25 @@ export async function buildPlan(orderId: number, auth?: AuthContext, opts: { kin
   const groupKeys = (list: { key: string; crmIds: number[] }[], crmId: number | null | undefined) =>
     crmId ? list.filter(g => g.crmIds.includes(crmId)).map(g => g.key) : [];
 
+  // Совместимость с сохранённым ранее шаблоном без метки. Только для прежнего шага Opt-Drop.
+  const legacyOptDrop =
+    kind === 'ORDER' && mode === 'SUPPLIER_TTN' &&
+    (t?.searchStartUrl?.startsWith('https://account.opt-drop.com/') ||
+      t?.supplierForms.some(f => f.urlPattern?.startsWith('https://account.opt-drop.com/')));
+
+  const stepName = (s: SelectorNode, opts: Record<string, unknown>) => {
+    if (s.action !== 'WAIT_FOR' || kind !== 'ORDER') return s.name;
+    const legacy = legacyOptDrop && opts.failReason === 'OTHER' && s.selector === '#autoorder-stop-order' &&
+      /^ОШИБКА:\s*Способ оплаты не\s+/iu.test(s.name);
+    if (opts.failReason !== 'PAYMENT_METHOD_MISMATCH' && !legacy) return s.name;
+
+    const name = order.paymentMethod?.name.trim();
+    if (!name) return 'Не удалось определить способ оплаты. Проверьте заказ в CRM и справочник способов оплаты.';
+    return mode === 'SUPPLIER_TTN'
+      ? `Для способа оплаты «${name}» нужно указать свою ТТН в CRM.`
+      : `Способ оплаты «${name}» не подходит для этого варианта оформления. Проверьте заказ в CRM.`;
+  };
+
   const resolveStep = (s: SelectorNode, ctx: Ctx, where: string) => {
     const opts = (s.options ?? {}) as Record<string, unknown>;
     let value: string | null = null;
@@ -344,7 +363,7 @@ export async function buildPlan(orderId: number, auth?: AuthContext, opts: { kin
     }
     return {
       id: s.id,
-      name: s.name,
+      name: stepName(s, opts),
       fieldKey: s.fieldKey,
       action: s.action,
       selectorType: s.selectorType,

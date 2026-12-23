@@ -6,11 +6,11 @@ import { HttpError } from '@/shared/errors/http-error';
 // исполнителю (остаются в очереди NEW), пока оператор не нажмёт «Возобновить».
 // failStreakLimit = null - правило выключено (счётчик всё равно ведётся, чтобы было видно в карточке).
 //
-// Считаются только ошибки, похожие на поломку сценария или сайта: нет товара и другая цена -
+// Считаются только ошибки, похожие на поломку сценария или сайта: нет товара, другая цена и неподходящий способ оплаты -
 // обычная ситуация с конкретным заказом, они не считаются и счётчик не сбрасывают.
 // TODO(review): консервативный выбор - CART_MISMATCH, AUTH_FAILED, SITE_CHANGED, OTHER и зависшие задания считаются.
 
-const NOT_COUNTED = new Set(['OUT_OF_STOCK', 'PRICE_CHANGED']);
+const NOT_COUNTED = new Set(['OUT_OF_STOCK', 'PRICE_CHANGED', 'PAYMENT_METHOD_MISMATCH']);
 
 /** Заказ у поставщика оформлен - серия ошибок прервана */
 export async function onPlacementSucceeded(supplierId: number | null | undefined) {

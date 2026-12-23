@@ -91,6 +91,16 @@ ticketsRouter.post(
   }
 );
 
+ticketsRouter.delete(
+  '/:id',
+  authenticate({ allow: ['user'], roles: ['ADMIN'] }),
+  validate({ params: itemIdParamsSchema }),
+  async (req, res) => {
+    await ticketsService.remove((req.validated.params as ItemIdParams).id);
+    res.status(204).end();
+  }
+);
+
 ticketsRouter.patch(
   '/:id',
   authenticate({ allow: ['user'] }),

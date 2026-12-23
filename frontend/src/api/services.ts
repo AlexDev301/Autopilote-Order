@@ -139,6 +139,10 @@ export const ordersApi = {
   plan: (id: number, kind?: MonitorKind) =>
     http.get<OrderPlan>(`/orders/${id}/plan`, { params: kind ? { kind } : undefined }).then(r => r.data),
   screenshots: (id: number) => http.get<OrderScreenshot[]>(`/orders/${id}/screenshots`).then(r => r.data),
+  removeScreenshots: (id: number, ids: number[]) =>
+    http.post<{ deleted: number; detached: number; failed: number[] }>(
+      `/orders/${id}/screenshots/remove`, { ids }, { timeout: 90000 }
+    ).then(r => r.data),
   /** Товар есть на нашем складе: отправка от поставщика (BAS) или со своего склада */
   decide: (id: number, dto: DecisionDto) => http.post<Order>(`/orders/${id}/decision`, dto).then(r => r.data),
   recheckStock: (id: number) => http.post<Order>(`/orders/${id}/stock-check`).then(r => r.data),
@@ -262,6 +266,7 @@ export const ticketsApi = {
       })
       .then(r => r.data);
   },
+  remove: (id: number) => http.delete(`/tickets/${id}`).then(() => undefined),
   kinds: () => http.get<TicketKind[]>('/tickets/kinds').then(r => r.data),
   setStatus: (id: number, status: TicketStatus) => http.patch<Ticket>(`/tickets/${id}`, { status }).then(r => r.data)
 };

@@ -311,7 +311,7 @@ function OrderView({ order }: { order: Order }) {
       <StockDecision order={order} />
       <CallBlock order={order} />
       <BasProgress order={order} />
-      <OrderScreenshots order={order} />
+      <OrderScreenshots key={order.id} order={order} />
       <BlackboxReportBlock order={order} configured={Boolean(blackbox.data?.configured)} />
 
       {(order.errorMessage ||

@@ -3,6 +3,8 @@ import { validate } from '@/shared/middlewares/validate';
 import { itemIdParamsSchema, type ItemIdParams } from '@/shared/schemas/search.schemas';
 import { upload } from '@/modules/files/upload.middleware';
 import { Router } from 'express';
+import { z } from 'zod';
+import { removeOrderScreenshots } from '@/modules/files/files.service';
 import * as c from './orders.controller';
 import * as ordersService from './orders.service';
 import {
@@ -37,6 +39,18 @@ ordersRouter.get('/:id', read, validate({ params: itemIdParamsSchema, query: get
 ordersRouter.get('/:id/screenshots', panel, validate({ params: itemIdParamsSchema }), async (req, res) => {
   res.json(await ordersService.screenshots((req.validated.params as ItemIdParams).id));
 });
+
+const removeShotsBody = z.object({ ids: z.array(z.int().positive().max(2147483647)).min(1).max(50) });
+ordersRouter.post(
+  '/:id/screenshots/remove',
+  authenticate({ allow: ['user'], roles: ['ADMIN'] }),
+  validate({ params: itemIdParamsSchema, body: removeShotsBody }),
+  async (req, res) => {
+    const { id } = req.validated.params as ItemIdParams;
+    const { ids } = req.validated.body as z.infer<typeof removeShotsBody>;
+    res.json(await removeOrderScreenshots(id, ids));
+  }
+);
 
 // Жизненный цикл задания (BAS по API-ключу; пользователь панели тоже может - вручную)
 ordersRouter.post('/claim', work, validate({ body: claimSchema }), c.claim);

@@ -1,4 +1,5 @@
 import {
+  ActionIcon,
   Anchor,
   Button,
   Card,
@@ -10,11 +11,13 @@ import {
   SimpleGrid,
   Stack,
   Text,
-  TextInput
+  TextInput,
+  Tooltip
 } from '@mantine/core';
 import { DatePickerInput } from '@mantine/dates';
 import { useDebouncedCallback } from '@mantine/hooks';
-import { IconChevronDown, IconFilterOff, IconSearch, IconTicket } from '@tabler/icons-react';
+import { modals } from '@mantine/modals';
+import { IconTrash, IconChevronDown, IconFilterOff, IconSearch, IconTicket } from '@tabler/icons-react';
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { DataTable } from 'mantine-datatable';
 import { useState } from 'react';
@@ -24,6 +27,7 @@ import { qk } from '@/api/query-keys';
 import { ticketsApi } from '@/api/services';
 import type { Ticket, TicketSeverity, TicketSource, TicketsQuery, TicketStatus } from '@/api/types';
 import { EnumBadge, PageHeader, QueryError } from '@/components/ui';
+import { useAuth } from '@/features/auth/auth-context';
 import { dayjs, formatDateTime, formatRelative } from '@/lib/format';
 import { SEVERITY, TASK_STATUS, TICKET_SOURCE, TICKET_STATUS, toSelectData } from '@/lib/labels';
 import { PAGE_SIZES, useUrlParams } from '@/lib/use-url-params';
@@ -71,6 +75,32 @@ export default function TicketsPage() {
     placeholderData: keepPreviousData,
     refetchInterval: 30_000
   });
+
+  const { hasRole } = useAuth();
+  const queryClient = useQueryClient();
+  const remove = useMutation({
+    mutationFn: ticketsApi.remove,
+    onSuccess: () => {
+      if ((query.page ?? 1) > 1 && tickets.data?.items.length === 1) url.set({ page: (query.page ?? 1) - 1 });
+    },
+    onSettled: () => queryClient.invalidateQueries({ queryKey: qk.tickets.all }),
+    meta: { successMessage: 'Тикет удалён' }
+  });
+  const confirmRemove = (t: Ticket) =>
+    modals.openConfirmModal({
+      title: `Удалить тикет №${t.id}?`,
+      children: (
+        <Stack gap="xs">
+          <Text size="sm" fw={500}>
+            {t.title}
+          </Text>
+          <Text size="sm">Восстановить тикет будет нельзя. Задание и файлы останутся без изменений.</Text>
+        </Stack>
+      ),
+      labels: { confirm: 'Удалить', cancel: 'Отмена' },
+      confirmProps: { color: 'red' },
+      onConfirm: () => remove.mutate(t.id)
+    });
 
   // Текстовые поля - локально, в URL с задержкой (не дёргать сервер на каждую букву)
   const [search, setSearch] = useState(query.search ?? '');
@@ -330,7 +360,28 @@ export default function TicketsPage() {
               {
                 accessor: 'status',
                 title: 'Статус',
-                render: t => <TicketStatusMenu ticket={t} />
+                render: t => (
+                  <Group gap="xs" wrap="nowrap">
+                    <TicketStatusMenu ticket={t} />
+                    {hasRole('ADMIN') && (
+                      <Tooltip label="Удалить тикет">
+                        <ActionIcon
+                          variant="subtle"
+                          color="red"
+                          ml="auto"
+                          aria-label={`Удалить тикет №${t.id}`}
+                          disabled={remove.isPending || tickets.isPlaceholderData}
+                          onClick={event => {
+                            event.stopPropagation();
+                            confirmRemove(t);
+                          }}
+                        >
+                          <IconTrash size={16} />
+                        </ActionIcon>
+                      </Tooltip>
+                    )}
+                  </Group>
+                )
               }
             ]}
           />

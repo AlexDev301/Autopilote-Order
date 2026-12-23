@@ -160,6 +160,67 @@ export async function remove(id: number) {
   await prisma.storedFile.delete({ where: { id } });
 }
 
+/** Удаляем только явно выбранные снимки этого задания. Новые снимки исполнителя в выборку не попадают. */
+export async function removeOrderScreenshots(orderId: number, ids: number[]) {
+  const selected = [...new Set(ids)];
+  const scope = { orderId, kind: 'SCREENSHOT' as const };
+  const rows = await prisma.storedFile.findMany({
+    where: { ...scope, id: { in: selected } },
+    select: { id: true, key: true, bucket: true }
+  });
+  if (!rows.length || rows.length !== selected.length) {
+    throw HttpError.conflict('Список скриншотов изменился. Обновите задание и проверьте выбор.');
+  }
+
+  const result = { deleted: 0, detached: 0, failed: [] as number[] };
+  // Проверяем все ключи за один запрос, чтобы не сканировать таблицу заказов для каждого снимка.
+  const waybills = await prisma.order.findMany({
+    where: { ttnFileKey: { in: rows.map(row => row.key) } },
+    select: { ttnFileKey: true }
+  });
+  const protectedKeys = new Set(waybills.map(order => order.ttnFileKey));
+
+  // Ограничиваем параллельные операции с хранилищем. Вложения проверяем перед каждой группой.
+  for (let start = 0; start < rows.length; start += 4) {
+    const group = rows.slice(start, start + 4);
+    const attachments = await prisma.ticketScreenshot.findMany({
+      where: { storageKey: { in: group.map(row => row.key) } },
+      select: { storageKey: true }
+    });
+    const shared = new Set(attachments.map(row => row.storageKey));
+    await Promise.all(
+      group.map(async ({ id, key, bucket }) => {
+        try {
+          const where = { ...scope, id, key, bucket };
+          if (protectedKeys.has(key)) {
+            result.failed.push(id);
+            return;
+          }
+          if (shared.has(key)) {
+            // Снимок исчезает из задания, файл остаётся доступен в тикете.
+            const { count } = await prisma.storedFile.updateMany({ where, data: { orderId: null } });
+            if (count) result.detached++;
+            else result.failed.push(id);
+            return;
+          }
+          if (!isS3Configured() || bucket !== s3Bucket()) {
+            result.failed.push(id);
+            return;
+          }
+          await deleteObject(key);
+          const { count } = await prisma.storedFile.deleteMany({ where });
+          if (count) result.deleted++;
+          else result.failed.push(id);
+        } catch (error) {
+          result.failed.push(id);
+          console.error('[screenshots] Ошибка удаления', { orderId, id, error: error instanceof Error ? error.name : 'unknown' });
+        }
+      })
+    );
+  }
+  return result;
+}
+
 /** Подписанная ссылка для ключа из S3 (или null) */
 export async function urlForKey(key: string | null | undefined, fileName?: string) {
   if (!key || !isS3Configured()) return null;

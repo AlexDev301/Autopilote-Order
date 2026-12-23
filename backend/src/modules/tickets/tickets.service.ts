@@ -241,6 +241,12 @@ export async function resolveByKey(dedupeKey: string) {
   }
 }
 
+/** Каскад удаляет только строки TicketScreenshot. Файлы могут использоваться другими тикетами и заданием. */
+export async function remove(id: number) {
+  const { count } = await prisma.ticket.deleteMany({ where: { id } });
+  if (!count) throw HttpError.notFound('Тикет уже удалён или не найден');
+}
+
 export async function setStatus(id: number, status: TicketStatus) {
   await getById(id);
   return prisma.ticket.update({

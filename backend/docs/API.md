@@ -946,6 +946,7 @@ POST /orders/:id/marketplace            только если TTN_RECEIVED («А
 | GET | `/tickets/kinds` | scope:tickets:read | типы тикетов для фильтра `kind`: `[{ key, label }]` |
 | GET | `/tickets/:id` | scope:tickets:read | тикет со скриншотами (свежие ссылки) |
 | POST | `/tickets` | scope:tickets:write | создать |
+| DELETE | `/tickets/:id` | ADMIN | удаляет тикет вместе с привязками его вложений. Задание и файлы остаются. Ответ 204 |
 | PATCH | `/tickets/:id` | user | `{ "status": "OPEN" \| "PROCESSING" \| "CLOSE" }` |
 | POST | `/tickets/:id/screenshots` | scope:tickets:write + files:write | загрузить скриншоты: multipart, поле `files` (до 10) |
 
@@ -988,6 +989,7 @@ POST /orders/:id/marketplace            только если TTN_RECEIVED («А
 | Метод | Путь | Доступ | Описание |
 |---|---|---|---|
 | POST | `/files` | scope:files:write | загрузить: multipart, поле `file`, поле `kind` = `TTN` \| `SCREENSHOT` \| `OTHER`; для скриншота задания - `orderId`, `step`, `phase` и `X-Claim-Token` |
+| POST | `/orders/:id/screenshots/remove` | ADMIN | `{"ids":[12,14]}` — от 1 до 50 ID скриншотов текущего задания. Ответ `{deleted, detached, failed}` содержит число удалённых файлов, число сохранённых в тикетах и список ID с ошибками. Чужой ID или другой тип файла отклоняет весь запрос (409) |
 | GET | `/orders/:id/screenshots` | user | скриншоты задания: `[{ id, key, step, phase, size, createdAt, url }]` |
 | POST | `/files/rotation/preview` | user | `{ "rotation"?: {...} }` → `{ total {count, bytes}, toDelete {count, bytes}, keptForTickets }` |
 | POST | `/files/rotation/run` | ADMIN | удалить скриншоты по сохранённым правилам ротации сейчас → `{ deleted, bytes, failed }` |

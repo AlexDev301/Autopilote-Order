@@ -284,6 +284,7 @@ export interface Order {
 }
 
 export interface OrdersQuery {
+  supplierStatusIds?: number[];
   taskStatus?: TaskStatus[];
   supplierId?: number;
   autoOrder?: boolean;

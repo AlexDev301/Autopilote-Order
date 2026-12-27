@@ -27,6 +27,8 @@ export const listOrdersQuerySchema = z.object({
   autoOrder: z.stringbool().optional(),
   setupTransportNumber: z.stringbool().optional(),
   supplierId: z.coerce.number().int().positive().optional(),
+  supplierStatusIds: z.string().max(1200).transform(v => v.split(','))
+    .pipe(z.array(z.coerce.number<string>().int().positive().max(2147483647)).min(1).max(100)).optional(),
   // Поиск по ID заявки в CRM, ФИО, телефону, ТТН
   search: z.string().trim().min(1).optional(),
   createdFrom: z.coerce.date().optional(),

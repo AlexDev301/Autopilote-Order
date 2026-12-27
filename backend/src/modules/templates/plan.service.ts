@@ -1,3 +1,4 @@
+import { loadMapping, resolveMarketplace } from '@/modules/suppliers/marketplace';
 import { attachScreenshots } from '@/modules/orders/bas-report';
 import { decryptOpt } from '@/lib/crypto';
 import { prisma } from '@/lib/prisma';
@@ -238,7 +239,13 @@ export async function buildPlan(orderId: number, auth?: AuthContext, opts: { kin
     warnings.push(`Отделение по коду из заявки не найдено в справочнике Новой почты (№${order.deliveryBranch ?? '?'}): выбор по номеру`);
   }
 
+  const marketplace = kind === 'ORDER' && order.ttnMode === 'SUPPLIER_TTN'
+    ? resolveMarketplace(await loadMapping(order.supplierId), order.crmPayload) : null;
+  if (marketplace?.error) warnings.push(marketplace.error);
   const base: Ctx = {
+    'marketplace.name': marketplace?.name ?? null,
+    'marketplace.externalId': marketplace?.externalId ?? null,
+    'marketplace.error': marketplace?.error ?? null,
     'recipient.fullName': order.recipientName,
     'recipient.lastName': (contact.lName as string | undefined) ?? lastFromName ?? null,
     'recipient.firstName': (contact.fName as string | undefined) ?? firstFromName ?? null,
@@ -330,6 +337,7 @@ export async function buildPlan(orderId: number, auth?: AuthContext, opts: { kin
 
   const stepName = (s: SelectorNode, opts: Record<string, unknown>) => {
     if (s.action !== 'WAIT_FOR' || kind !== 'ORDER') return s.name;
+    if (s.fieldKey === 'marketplaceError' && marketplace?.error) return marketplace.error;
     const legacy = legacyOptDrop && opts.failReason === 'OTHER' && s.selector === '#autoorder-stop-order' &&
       /^ОШИБКА:\s*Способ оплаты не\s+/iu.test(s.name);
     if (opts.failReason !== 'PAYMENT_METHOD_MISMATCH' && !legacy) return s.name;

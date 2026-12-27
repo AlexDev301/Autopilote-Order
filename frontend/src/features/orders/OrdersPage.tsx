@@ -8,7 +8,7 @@ import { useState } from 'react';
 import { useNavigate } from 'react-router';
 
 import { qk } from '@/api/query-keys';
-import { ordersApi } from '@/api/services';
+import { ordersApi, suppliersApi } from '@/api/services';
 import { type Order, type OrdersQuery, TASK_STATUSES, type TaskStatus } from '@/api/types';
 import { SupplierStatusBadge } from '@/features/suppliers/supplier-status';
 import { EnumBadge, PageHeader, QueryError } from '@/components/ui';
@@ -18,7 +18,7 @@ import { PAGE_SIZES, useUrlParams } from '@/lib/use-url-params';
 
 import { useSupplierOptions } from '../suppliers/hooks';
 
-type Param = 'taskStatus' | 'supplierId' | 'search' | 'autoOrder' | 'from' | 'to' | 'page' | 'limit';
+type Param = 'supplierStatusIds' | 'taskStatus' | 'supplierId' | 'search' | 'autoOrder' | 'from' | 'to' | 'page' | 'limit';
 
 const statusOptions = TASK_STATUSES.map(s => ({ value: s, label: TASK_STATUS[s].label }));
 
@@ -30,6 +30,7 @@ export default function OrdersPage() {
   const query: OrdersQuery = {
     taskStatus: (url.get('taskStatus')?.split(',').filter(Boolean) as TaskStatus[] | undefined) ?? undefined,
     supplierId: url.getNumber('supplierId'),
+    supplierStatusIds: url.get('supplierStatusIds')?.split(',').map(Number).filter(id => Number.isInteger(id) && id > 0),
     search: url.get('search'),
     autoOrder: url.getBool('autoOrder'),
     createdFrom: url.get('from'),
@@ -38,6 +39,11 @@ export default function OrdersPage() {
     page: url.getNumber('page') ?? 1,
     limit: url.getNumber('limit') ?? 50
   };
+
+  const statuses = useQuery({
+    queryKey: ['suppliers', 'status-options', query.supplierId],
+    queryFn: () => suppliersApi.statusOptions(query.supplierId)
+  });
 
   const orders = useQuery({
     queryKey: qk.orders.list(query),
@@ -53,7 +59,7 @@ export default function OrdersPage() {
 
   const hasFilters = Boolean(
     query.taskStatus?.length ||
-    query.supplierId ||
+    query.supplierId || query.supplierStatusIds?.length ||
     query.search ||
     query.autoOrder !== undefined ||
     query.createdFrom ||
@@ -62,7 +68,7 @@ export default function OrdersPage() {
 
   const resetFilters = () => {
     setSearch('');
-    url.set({ taskStatus: null, supplierId: null, search: null, autoOrder: null, from: null, to: null });
+    url.set({ taskStatus: null, supplierStatusIds: null, supplierId: null, search: null, autoOrder: null, from: null, to: null });
   };
 
   return (
@@ -72,7 +78,7 @@ export default function OrdersPage() {
         description="Заявки из CRM, которые сервис оформляет у поставщиков"
         icon={IconListCheck}
         actions={
-          <Tooltip label="Обновить">
+          <Tooltip label="Обновить список заданий">
             <ActionIcon variant="default" size="lg" onClick={() => void orders.refetch()} loading={orders.isFetching}>
               <IconRefresh size={18} />
             </ActionIcon>
@@ -107,10 +113,26 @@ export default function OrdersPage() {
             placeholder="Все"
             data={suppliers.data ?? []}
             value={query.supplierId ? String(query.supplierId) : null}
-            onChange={v => url.set({ supplierId: v })}
+            onChange={v => url.set({ supplierId: v, supplierStatusIds: null })}
             searchable
             clearable
             w={{ base: '100%', sm: 200 }}
+          />
+          <MultiSelect
+            label="Статус у поставщика"
+            placeholder={query.supplierStatusIds?.length ? undefined : 'Все'}
+            data={(statuses.data ?? []).map(s => ({
+              value: String(s.id),
+              label: query.supplierId ? s.name : `${s.supplier.name || '#' + s.supplierId} · ${s.name}`
+            }))}
+            value={query.supplierStatusIds?.map(String) ?? []}
+            onChange={v => url.set({ supplierStatusIds: v.join(',') })}
+            searchable
+            clearable
+            maxValues={100}
+            nothingFoundMessage={statuses.isLoading ? 'Загрузка…' : 'Нет статусов'}
+            error={statuses.isError ? 'Не удалось загрузить статусы' : undefined}
+            w={{ base: '100%', sm: 270 }}
           />
           <Select
             label="Автозаказ"

@@ -1,3 +1,4 @@
+import * as marketplace from './marketplace';
 import { claimProbe, reportProbe } from './balance-probe';
 import { authenticate } from '@/shared/middlewares/authenticate';
 import { validate } from '@/shared/middlewares/validate';
@@ -113,6 +114,19 @@ suppliersRouter.get('/', read, validate({ query: listSchema }), async (req, res)
 // Какие API поставщиков поддерживаются (адаптеры в коде)
 suppliersRouter.get('/api-adapters', read, (_req, res) => {
   res.json(listAdapters());
+});
+suppliersRouter.get('/:id/marketplace', admin, validate({ params: itemIdParamsSchema }), async (req, res) => {
+  await suppliersService.getById(id(req));
+  res.json({ ...await marketplace.loadMapping(id(req)), fields: marketplace.fieldNames() });
+});
+suppliersRouter.put('/:id/marketplace', admin, validate({ params: itemIdParamsSchema, body: marketplace.mappingSchema }), async (req, res) => {
+  if (req.auth?.type !== 'user') throw HttpError.forbidden();
+  await marketplace.saveMapping(id(req), req.validated.body as z.infer<typeof marketplace.mappingSchema>, req.auth.userId);
+  res.json({ ok: true });
+});
+const filterQuery = z.object({ supplierId: z.coerce.number().int().positive().optional() });
+suppliersRouter.get('/status-options', read, validate({ query: filterQuery }), async (req, res) => {
+  res.json(await supplierStatuses.filterOptions((req.validated.query as z.infer<typeof filterQuery>).supplierId));
 });
 suppliersRouter.get('/:id', read, validate({ params: itemIdParamsSchema }), async (req, res) => {
   res.json(await suppliersService.getById(id(req)));

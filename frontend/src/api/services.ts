@@ -122,7 +122,7 @@ export const authApi = {
 export const ordersApi = {
   list: (q: OrdersQuery) =>
     http
-      .get<Paginated<Order>>('/orders', { params: cleanParams({ ...q, taskStatus: q.taskStatus?.join(',') }) })
+      .get<Paginated<Order>>('/orders', { params: cleanParams({ ...q, supplierStatusIds: q.supplierStatusIds?.join(','), taskStatus: q.taskStatus?.join(',') }) })
       .then(r => r.data),
   stats: () => http.get<OrderStats>('/orders/stats').then(r => r.data),
   get: (id: number) => http.get<Order>(`/orders/${id}`).then(r => r.data),
@@ -131,7 +131,7 @@ export const ordersApi = {
     http.post<Order>(`/orders/${id}/retry`, { force, confirmNoOrder }).then(r => r.data),
   /** Повторно загрузить заявку из CRM (даже если в CRM она не менялась) */
   resyncFromCrm: (id: number) =>
-    http.post<{ outcome: string; order: Order }>(`/orders/${id}/crm-resync`).then(r => r.data),
+    http.post<{ outcome: string; itemsUpdated?: boolean; order: Order }>(`/orders/${id}/crm-resync`).then(r => r.data),
   /** ТТН не пришла вовремя - снова ждать её (hours не задан - «Ждать ТТН, часов» поставщика) */
   resumeTtnWait: (id: number, hours?: number) =>
     http.post<Order>(`/orders/${id}/ttn-wait`, { hours }).then(r => r.data),
@@ -158,7 +158,20 @@ export const ordersApi = {
 };
 
 // ── Поставщики и шаблоны ───────────────────────────────────────────────────
+export type MarketplaceMapping = {
+  fields: { site: string; promotion: string; externalId: string };
+  promotions: string[];
+  sites: { site: string; marketplace: 'Prom' | 'Rozetka' }[];
+};
+
 export const suppliersApi = {
+  marketplace: (id: number) => http.get<MarketplaceMapping>(`/suppliers/${id}/marketplace`).then(r => r.data),
+  saveMarketplace: (id: number, dto: Omit<MarketplaceMapping, 'fields'>) =>
+    http.put(`/suppliers/${id}/marketplace`, dto),
+  statusOptions: (supplierId?: number) =>
+    http.get<{ id: number; name: string; supplierId: number; supplier: { name: string | null } }[]>(
+      '/suppliers/status-options', { params: { supplierId } }
+    ).then(r => r.data),
   list: (q: { status?: boolean; ttnMode?: SupplierTtnMode; search?: string } = {}) =>
     http.get<Supplier[]>('/suppliers', { params: cleanParams(q) }).then(r => r.data),
   get: (id: number) => http.get<Supplier>(`/suppliers/${id}`).then(r => r.data),

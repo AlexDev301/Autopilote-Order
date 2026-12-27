@@ -96,7 +96,7 @@ export const update: RequestHandler = async (req, res) => {
 export const resyncFromCrm: RequestHandler = async (req, res) => {
   const order = await ordersService.getById(id(req));
   const result = await crmSync.resyncOne(order.originalId);
-  res.json({ outcome: result.outcome, order: await ordersService.getById(id(req)) });
+  res.json({ outcome: result.outcome, itemsUpdated: result.itemsUpdated === true, order: await ordersService.getById(id(req)) });
 };
 
 export const resumeTtnWait: RequestHandler = async (req, res) => {

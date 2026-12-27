@@ -42,10 +42,18 @@ export function useOrderMutations(orderId: number) {
     mutationFn: () => ordersApi.resyncFromCrm(orderId),
     onSuccess: r => {
       onSuccess();
-      if (LOCKED_STATUSES.includes(r.order.taskStatus)) {
+      if (r.outcome !== 'updated') {
+        notify.info('Заявка не изменена. В CRM нет более свежей версии.');
+      } else if (r.order.taskStatus === 'FAILED' && r.itemsUpdated) {
+        notify.success('Данные и товары обновлены. Задание осталось в статусе «Ошибка». Для запуска нажмите «Повторить».');
+      } else if (LOCKED_STATUSES.includes(r.order.taskStatus)) {
         notify.info(
           'Данные из CRM загружены. Задание сейчас у исполнителя - оформление идёт по данным, с которыми он начал'
         );
+      } else if (r.itemsUpdated === false) {
+        notify.info(r.order.taskStatus === 'FAILED'
+          ? 'Поля CRM обновлены. Состав сохранён, так как заказ мог быть оформлен. Проверьте кабинет поставщика.'
+          : 'Поля CRM обновлены. В текущем статусе состав заказа не меняется.');
       } else notify.success('Заявка обновлена из CRM');
     }
   });

@@ -30,6 +30,7 @@ import { useAuth } from '@/features/auth/auth-context';
 import { formatMoney, formatRelative } from '@/lib/format';
 import { SUPPLIER_TTN_MODE, toSelectData } from '@/lib/labels';
 
+import { MarketplaceModal } from './MarketplaceModal';
 import { supplierModals } from './supplier-modals';
 
 export default function SuppliersPage() {
@@ -297,6 +298,15 @@ export default function SuppliersPage() {
                         <Menu.Dropdown>
                           <Menu.Item leftSection={<IconPencil size={16} />} onClick={() => supplierModals.edit(s)}>
                             Редактировать
+                          </Menu.Item>
+                          <Menu.Item
+                            leftSection={<IconBuildingStore size={16} />}
+                            onClick={() => modals.open({
+                              title: `Акционная доставка · ${s.name}`, size: 'lg',
+                              children: <MarketplaceModal id={s.id} />
+                            })}
+                          >
+                            Сайты и акционная доставка
                           </Menu.Item>
                           {s.pausedAt ? (
                             <Menu.Item

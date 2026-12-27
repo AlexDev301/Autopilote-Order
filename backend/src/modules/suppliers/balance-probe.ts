@@ -5,7 +5,7 @@ import { HttpError } from '@/shared/errors/http-error';
 import { parseAmount } from '@/modules/orders/bas-report';
 import { syncBalanceAlerts } from './balance-alert';
 import { MISSING_CREDENTIALS } from './credentials-gate';
-import { BUSY, COST, NOW, QUEUED, TRACKED, WAIT_FOR_FUNDS } from './balance-gate';
+import { BUSY, COST, NEEDS_PROBE, PROBED, REQUIRES_BALANCE, NOW, QUEUED, TRACKED, WAIT_FOR_FUNDS } from './balance-gate';
 
 const ALERT_ENABLED = Prisma.sql`s.status AND s.track_balance AND s.balance_alert_threshold IS NOT NULL`;
 
@@ -24,6 +24,14 @@ export async function claimProbe(apiKeyId: number, supplierId?: number) {
             AND (s.balance_probe_at IS NULL OR s.balance_probe_at <= ${NOW} - make_interval(mins => s.balance_retry_min))
             AND (s.balance_at IS NULL OR s.balance_at <= ${NOW} - make_interval(mins => s.balance_retry_min))
             AND EXISTS (SELECT 1 FROM orders WHERE orders.supplier_id = s.id AND ${QUEUED} AND ${COST} IS NOT NULL AND ${WAIT_FOR_FUNDS}))
+          -- Заявку можно было бы выдать по сохранённой сумме. Перед выдачей нужна
+          -- отдельная сверка, не ждём интервала пополнения. Неудачные чтения ограничены.
+          OR (${TRACKED}
+            AND (s.balance_probe_at IS NULL OR s.balance_at >= s.balance_probe_at
+              OR s.balance_probe_at <= ${NOW} - make_interval(mins => s.balance_retry_min))
+            AND NOT ${PROBED}
+            AND EXISTS (SELECT 1 FROM orders WHERE orders.supplier_id = s.id AND ${QUEUED}
+              AND s.balance >= ${COST} AND ${REQUIRES_BALANCE} AND ${NEEDS_PROBE}))
           OR (${ALERT_ENABLED} AND NOT ${MISSING_CREDENTIALS}
             AND (s.balance_probe_at IS NULL OR s.balance_probe_at <= ${NOW} - make_interval(mins => s.balance_fresh_min))
             AND (s.balance_at IS NULL OR s.balance_at <= ${NOW} - make_interval(mins => s.balance_fresh_min)))

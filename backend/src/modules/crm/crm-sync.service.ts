@@ -235,6 +235,7 @@ function z_err(e: { issues: Array<{ path: PropertyKey[]; message: string }> }) {
 type Outcome = 'created' | 'updated' | 'unchanged' | 'ignored';
 
 type UpsertResult = {
+  itemsUpdated?: boolean;
   outcome: Outcome;
   dataIssue?: string | null;
   orderId?: number;
@@ -354,6 +355,7 @@ export async function upsertOrder(
     const [fresh] = await tx.$queryRaw<
       Array<{
         task_status: string;
+        can_refresh_failed: boolean;
         crm_updated_at: Date | null;
         canceled_by: string | null;
         delivery_number: string | null;
@@ -363,7 +365,10 @@ export async function upsertOrder(
         crm_supplier_ttn: boolean;
         recipient_phone_hash: string | null;
       }>
-    >`SELECT task_status::text AS task_status, crm_updated_at, canceled_by, delivery_number, supplier_id, ttn_file_key, supplier_manual, crm_supplier_ttn,
+    >`SELECT task_status::text AS task_status,
+             (placed_at IS NULL AND supplier_order_id IS NULL AND NOT placement_uncertain
+              AND claim_token IS NULL AND COALESCE(supplier_charged, 0) = 0) AS can_refresh_failed,
+             crm_updated_at, canceled_by, delivery_number, supplier_id, ttn_file_key, supplier_manual, crm_supplier_ttn,
              recipient_phone_hash
         FROM orders WHERE id = ${existing.id} FOR UPDATE`;
     // Запросы ручного обновления и фонового опроса могут завершиться в обратном порядке.
@@ -390,7 +395,9 @@ export async function upsertOrder(
 
     // Задание уже в работе / размещено / закрыто / отправляется с нашего склада - синхронизация меняет только данные CRM.
     // AWAITING_DECISION (ждёт решения по складу) ведёт себя как NEW: его можно снять из CRM и пересчитать товары
-    if (current !== 'NEW' && current !== 'CANCELED' && current !== 'AWAITING_DECISION') {
+    // По явному запросу оператора обновляем неразмещённую заявку, не переводя её в очередь.
+    const refreshFailed = current === 'FAILED' && opts.force && fresh!.can_refresh_failed;
+    if (!refreshFailed && current !== 'NEW' && current !== 'CANCELED' && current !== 'AWAITING_DECISION') {
       await tx.order.update({ where: { id: existing.id }, data: crmData });
       await healTaskId();
       return { outcome: 'updated' as const, orderId: existing.id };
@@ -407,7 +414,7 @@ export async function upsertOrder(
       taskStatus = 'NEW';
       canceledBy = null;
     }
-    const editable = taskStatus === 'NEW' || taskStatus === 'AWAITING_DECISION';
+    const editable = refreshFailed || taskStatus === 'NEW' || taskStatus === 'AWAITING_DECISION';
     const ttnChanged = editable && Boolean(crmTtn) && crmTtn !== fresh!.delivery_number;
     // В CRM поменяли телефон получателя - проверка BlackBox относилась к старому номеру
     const bbActive = await buyerCheck.isActive();
@@ -435,6 +442,8 @@ export async function upsertOrder(
 
     if (!editable) return { outcome: 'updated' as const, orderId: existing.id, stockTicketObsolete: current === 'AWAITING_DECISION' };
 
+    // Некорректный ответ CRM не должен стереть позиции при ручном обновлении.
+    if (opts.force && !o.items.length) throw HttpError.badRequest('CRM не вернула товары. Проверьте состав заявки в SalesDrive. Изменения не сохранены.');
     const items = await replaceItems(tx, existing.id, o);
     // Поставщик задания из CRM не меняется (его назначает проверка по базе или оператор)
     const supplier = { ...items, id: fresh!.supplier_id, issue: undefined as string | undefined };
@@ -461,7 +470,7 @@ export async function upsertOrder(
       data: {
         supplierId,
         crmSupplierTtn: o.supplierTtn,
-        errorMessage: supplierIssue ?? (o.dataIssue ? `Проблема с данными заявки: ${o.dataIssue}` : null),
+        errorMessage: refreshFailed ? undefined : supplierIssue ?? (o.dataIssue ? `Проблема с данными заявки: ${o.dataIssue}` : null),
         dataIssue: o.dataIssue,
         // Режим ТТН пересчитываем только при смене поставщика или появлении ТТН у поставщика с двумя вариантами
         // (иначе ручная настройка задания сохраняется)
@@ -471,6 +480,7 @@ export async function upsertOrder(
     return {
       outcome: 'updated' as const,
       orderId: existing.id,
+      itemsUpdated: true,
       fetchTtnPdf: Boolean(supplierId) && hasTtn && (ttnChanged || ((supplierChanged || variantChanged) && !fresh!.ttn_file_key)),
       supplierIssue,
       dataIssue: o.dataIssue,

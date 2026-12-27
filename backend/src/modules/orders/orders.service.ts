@@ -168,7 +168,15 @@ function lockOwner(auth: AuthContext | undefined) {
 }
 
 export async function list(q: ListOrdersQuery, auth?: AuthContext) {
+  const statuses = q.supplierStatusIds?.length ? await prisma.supplierStatus.findMany({
+    where: { id: { in: q.supplierStatusIds }, supplierId: q.supplierId },
+    select: { supplierId: true, key: true }
+  }) : null;
   const where: Prisma.OrderWhereInput = {
+    // Коды уникальны только внутри поставщика. При удалённом статусе явно требуем пустую выборку.
+    ...(statuses && (statuses.length
+      ? { AND: { OR: statuses.map(s => ({ supplierId: s.supplierId, supplierStatusCode: s.key })) } }
+      : { id: { in: [] } })),
     taskStatus: q.taskStatus ? { in: q.taskStatus } : undefined,
     autoOrder: q.autoOrder,
     setupTransportNumber: q.setupTransportNumber,

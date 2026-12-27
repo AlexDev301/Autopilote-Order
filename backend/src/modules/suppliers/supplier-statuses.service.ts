@@ -76,6 +76,14 @@ async function statusOrThrow(supplierId: number, statusId: number) {
   return s;
 }
 
+export function filterOptions(supplierId?: number) {
+  return prisma.supplierStatus.findMany({
+    where: { supplierId },
+    select: { id: true, name: true, supplierId: true, supplier: { select: { name: true } } },
+    orderBy: [{ supplier: { name: 'asc' } }, { name: 'asc' }, { id: 'asc' }]
+  });
+}
+
 export async function list(supplierId: number) {
   await supplierOrThrow(supplierId);
   const rows = await prisma.supplierStatus.findMany({ where: { supplierId }, orderBy: [{ createdAt: 'asc' }, { id: 'asc' }] });

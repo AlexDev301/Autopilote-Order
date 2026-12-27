@@ -73,6 +73,9 @@ const envSchema = z.object({
   SALESDRIVE_FIELD_SUPPLIER_ORDER: z.string().optional(),
   // «Коментар для постачальника» (текст): заполнен - уходит поставщику вместо комментария из вариантов / шаблона. Пусто - не читаем
   SALESDRIVE_FIELD_SUPPLIER_COMMENT: z.string().optional(),
+  SALESDRIVE_FIELD_PROMO_DELIVERY: z.string().trim().min(1).default('akcijnaDostavka_2'),
+  SALESDRIVE_FIELD_SITE: z.string().trim().min(1).default('sajt'),
+  SALESDRIVE_FIELD_EXTERNAL_ID: z.string().trim().min(1).default('externalId'),
 
   // ===== Запись в SalesDrive =====
   // Нужен ключ с правом «Заявки - редагування» (можно тот же, если у него оба права)

@@ -121,6 +121,8 @@ export const VALUE_SOURCES: Record<string, ValueSourceDef> = {
   'delivery.flat': { label: 'Квартира (адресная доставка)', scope: 'order', example: '4' },
   'ttn.number': { label: 'Номер нашей ТТН', scope: 'order', example: '20450000000001' },
   'ttn.fileUrl': { label: 'Ссылка на PDF ТТН (для UPLOAD)', scope: 'order' },
+  'order.site': { label: 'Название сайта из общего справочника SalesDrive', scope: 'order', example: 'Магазин' },
+  'order.marketplace': { label: 'Маркетплейс сайта по общему сопоставлению', scope: 'order', example: 'Rozetka' },
   'marketplace.name': { label: 'Маркетплейс при акционной доставке по ТТН поставщика', scope: 'order', example: 'Prom' },
   'marketplace.externalId': { label: 'Номер заказа на маркетплейсе из CRM', scope: 'order', example: '001234' },
   'marketplace.error': { label: 'Причина остановки при неполных данных акционной доставки', scope: 'order' },

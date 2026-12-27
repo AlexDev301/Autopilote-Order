@@ -1,4 +1,5 @@
-import { loadMapping, resolveMarketplace } from '@/modules/suppliers/marketplace';
+import { getCatalog } from '@/modules/crm/sites';
+import { loadMapping, resolveMarketplace, resolveSite } from '@/modules/suppliers/marketplace';
 import { attachScreenshots } from '@/modules/orders/bas-report';
 import { decryptOpt } from '@/lib/crypto';
 import { prisma } from '@/lib/prisma';
@@ -239,10 +240,13 @@ export async function buildPlan(orderId: number, auth?: AuthContext, opts: { kin
     warnings.push(`Отделение по коду из заявки не найдено в справочнике Новой почты (№${order.deliveryBranch ?? '?'}): выбор по номеру`);
   }
 
+  const source = resolveSite((await getCatalog()).sites, order.crmPayload);
   const marketplace = kind === 'ORDER' && order.ttnMode === 'SUPPLIER_TTN'
-    ? resolveMarketplace(await loadMapping(order.supplierId), order.crmPayload) : null;
+    ? resolveMarketplace(await loadMapping(order.supplierId), order.crmPayload, source) : null;
   if (marketplace?.error) warnings.push(marketplace.error);
   const base: Ctx = {
+    'order.site': source?.site?.name ?? null,
+    'order.marketplace': source?.site?.marketplace || null,
     'marketplace.name': marketplace?.name ?? null,
     'marketplace.externalId': marketplace?.externalId ?? null,
     'marketplace.error': marketplace?.error ?? null,
@@ -405,6 +409,10 @@ export async function buildPlan(orderId: number, auth?: AuthContext, opts: { kin
       .filter(n => conditionMatches(n.condition, mode, fileRequired))
       .flatMap((n): Resolved[] => {
         const o = (n.options ?? {}) as Record<string, unknown>;
+        // Для подключений без ID пропускаем ввод и проверку ID в сохранённом шаблоне OptDrop.
+        if (marketplace?.name && marketplace.externalId === null &&
+            ((n.action === 'FILL' && n.valueSource === 'marketplace.externalId') ||
+             (n.action === 'READ' && (o.expect as { value?: string } | undefined)?.value === '{{marketplace.externalId}}'))) return [];
         const children = n.steps ?? [];
         if (n.action === 'IF') {
           if (o.when && !matchWhen(o.when as When, whenCtx, groups)) return [];

@@ -167,10 +167,19 @@ export const ordersApi = {
 };
 
 // ── Поставщики и шаблоны ───────────────────────────────────────────────────
+export type CrmSite = { id: string; name: string; active: boolean; marketplace: string };
+export type SiteCatalog = { field: string; version: string | null; sites: CrmSite[] };
+export const siteApi = {
+  get: () => http.get<SiteCatalog>('/crm/sites').then(r => r.data),
+  preview: () => http.post<Omit<SiteCatalog, 'version'>>('/crm/sites/import').then(r => r.data),
+  save: (catalog: SiteCatalog) => http.put<SiteCatalog>('/crm/sites', catalog).then(r => r.data)
+};
+
 export type MarketplaceMapping = {
   fields: { site: string; promotion: string; externalId: string };
   promotions: string[];
-  sites: { site: string; marketplace: 'Prom' | 'Rozetka' }[];
+  sites: { site: string; marketplace: string }[];
+  links: { marketplace: string; supplierName: string; requireExternalId: boolean }[];
 };
 
 export const suppliersApi = {

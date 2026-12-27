@@ -10,7 +10,8 @@ const { listOrdersQuerySchema } = await import('@/modules/orders/orders.schema')
 const { filterOptions } = await import('@/modules/suppliers/supplier-statuses.service');
 const { claimProbe, reportProbe } = await import('@/modules/suppliers/balance-probe');
 const { setCredentials } = await import('@/modules/suppliers/suppliers.service');
-const { fieldNames, mappingSchema, resolveMarketplace, saveMapping } = await import('@/modules/suppliers/marketplace');
+const { getCatalog, saveCatalog, parseSites } = await import('@/modules/crm/sites');
+const { fieldNames, mappingSchema, resolveMarketplace, resolveSite, saveMapping } = await import('@/modules/suppliers/marketplace');
 const { saveTemplateSchema } = await import('@/modules/templates/templates.schema');
 const { save } = await import('@/modules/templates/templates.service');
 const { buildPlan } = await import('@/modules/templates/plan.service');
@@ -27,6 +28,7 @@ const payload = { [fields.site]: ' shop   A ', [fields.promotion]: [{ name: 'Д�
 
 it('exact labels, unique site, no fallback to CRM order id', () => {
   expect(resolveMarketplace(config, payload)).toEqual({ name: 'Prom', externalId: '000123' });
+  expect(resolveMarketplace(config, { ...payload, [fields.site]: { value: 1, text: 'Shop A' } })).toMatchObject({ name: 'Prom' });
   expect(resolveMarketplace(config, { ...payload, [fields.site]: 'B' })).toMatchObject({ name: 'Rozetka' });
   expect(resolveMarketplace(config, { ...payload, [fields.promotion]: 'Безкоштовна доставка акція' })).toBeNull();
   expect(resolveMarketplace(config, { ...payload, [fields.site]: 'other' })).toHaveProperty('error');
@@ -35,6 +37,37 @@ it('exact labels, unique site, no fallback to CRM order id', () => {
     mappingSchema.safeParse({ ...config, sites: [...config.sites, { site: 'SHOP a', marketplace: 'Rozetka' }] }).success
   ).toBe(false);
 });
+const marketPayload = { [fields.site]: 117, [fields.promotion]: 'SMART', [fields.externalId]: '000708' };
+const site = { id: '117', name: 'Test (Rozetka)', marketplace: 'Rozetka', active: true };
+const link = mappingSchema.parse({ sites: [], promotions: ['smart'], links: [{ marketplace: 'Rozetka' }] });
+
+it('извлекает только options заданного поля, ошибки импорта и дубли не портят справочник', () => {
+  const row = { value: 117, text: 'Store', active: 1, extra: 123 };
+  const meta = (options: object[]) => ({ fields: { shop: { options } } });
+  expect(parseSites(meta([row, row, { value: '12', text: 'Old', active: '0' }]), 'shop')).toEqual([
+    { id: '117', name: 'Store', active: true, marketplace: '' },
+    { id: '12', name: 'Old', active: false, marketplace: '' }
+  ]);
+  expect(() => parseSites(meta([row]), 'other')).toThrow();
+  expect(() => parseSites(meta([]), 'shop')).toThrow();
+  expect(() => parseSites(meta([row, { ...row, text: 'Other' }]), 'shop')).toThrow();
+});
+
+it('числовой ID, глобальный сайт, ограничения и исключения поставщика', () => {
+  const catalog = [site, { ...site, id: '28', name: '117', marketplace: 'Prom' }];
+  const source = resolveSite(catalog, marketPayload);
+  expect(source?.site).toEqual(site);
+  expect(resolveSite(catalog, { [fields.site]: { value: '117', text: 'Other' } })?.site).toEqual(site);
+  expect(resolveSite(catalog, { [fields.site]: [117, 28] })).toBeNull();
+  expect(resolveMarketplace(link, marketPayload, source)).toEqual({ name: 'Rozetka', externalId: '000708' });
+  expect(resolveMarketplace({ ...link, links: [] }, marketPayload, source)).toHaveProperty('error');
+  expect(resolveMarketplace({ ...link, promotions: [] }, marketPayload, source)).toBeNull();
+  const old = mappingSchema.parse({ sites: [{ site: site.name, marketplace: 'Prom' }], promotions: ['SMART'] });
+  expect(resolveMarketplace(old, marketPayload, source)).toMatchObject({ name: 'Prom' });
+  expect(resolveMarketplace(link, { ...marketPayload, [fields.externalId]: '' }, source)).toHaveProperty('error');
+  expect(resolveMarketplace(link, marketPayload, resolveSite([catalog[1]], marketPayload))).toHaveProperty('error');
+});
+
 const initial = {
   id: 123,
   avtozamovlenna_2: 1,
@@ -125,6 +158,25 @@ describe.skipIf(!HAS_TEST_DB)('Обновление, статусы, OptDrop', (
     await prisma.orderItem.updateMany({ where: { orderId: id }, data: { purchasePrice: 100, purchaseCheckedAt: new Date() } });
     return { id, sid: s.id };
   }
+  it('единый справочник для плана, защита от перезаписи и отдельная настройка ID', async () => {
+    const { id, sid } = await fixture();
+    const first = { ...await getCatalog(), sites: [site] };
+    const saved = await saveCatalog(first, 1);
+    await expect(saveCatalog(first, 2)).rejects.toMatchObject({ status: 409 });
+    const updated = await saveCatalog(saved, 1);
+    await expect(saveCatalog(saved, 2)).rejects.toMatchObject({ status: 409 });
+    expect(await getCatalog()).toEqual(updated);
+    await saveMapping(sid, link, 1);
+    await prisma.order.update({ where: { id }, data: { crmPayload: encryptJson(marketPayload) } });
+    const steps = async () => (await buildPlan(id)).pages.flatMap(p => p.steps ?? []);
+    expect(await steps()).toContainEqual(expect.objectContaining({ action: 'FILL', value: '000708' }));
+    await prisma.order.update({ where: { id }, data: { crmPayload: encryptJson({ ...marketPayload, [fields.externalId]: '' }) } });
+    expect((await steps()).some(s => s.fieldKey === 'marketplaceError')).toBe(true);
+    await saveMapping(sid, { ...link, links: [{ marketplace: 'Rozetka', supplierName: 'Shop', requireExternalId: false }] }, 1);
+    const plan = await steps();
+    expect(plan.some(s => s.selector.includes('Shop'))).toBe(true);
+    expect(plan.some(s => s.fieldKey === 'marketplaceError' || s.selector.includes('Ід замовлення'))).toBe(false);
+  });
   it('условные шаги только для акции и ТТН поставщика, обычная наложка не ждёт баланс', async () => {
     const { id, sid } = await fixture();
     await saveMapping(sid, config, 1);

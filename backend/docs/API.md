@@ -1041,6 +1041,10 @@ POST /orders/:id/marketplace            только если TTN_RECEIVED («А
 | POST | `/crm/outbox/:id/retry` | ADMIN | повторить запись |
 | POST | `/crm/outbox/flush` | ADMIN / scope:crm:sync | отправить очередь сейчас (раз в минуту) |
 | POST | `/crm/outbox/resend-all` | ADMIN | заново записать в CRM ID задания, статус автозаказа и номер ТТН всех заявок (после исправления записи) → `{orders, taskIds, ttns, statusesQueued}` |
+| GET | `/crm/sites` | ADMIN | общий справочник сайтов с версией |
+| POST | `/crm/sites/import` | ADMIN | предварительный просмотр списка из SalesDrive, один ручной запрос |
+| PUT | `/crm/sites` | ADMIN | сохранить общий справочник с проверкой версии |
+| GET / PUT | `/suppliers/:id/marketplace` | ADMIN | акции, связи маркетплейсов и исключения поставщика |
 | POST | `/crm/dictionaries/import` | ADMIN / scope:crm:sync | загрузить из SalesDrive способы оплаты, доставки и статусы заявки (раз в минуту) |
 | GET | `/crm/task-statuses` | scope:crm:sync | статусы для колонки «Статус автозамовлення»: коды, подписи, сопоставление |
 | GET | `/crm/refusals/status` | scope:crm:sync | состояние мониторинга отказов |
@@ -1064,6 +1068,22 @@ POST /orders/:id/marketplace            только если TTN_RECEIVED («А
 | `extraFilters` | доп. фильтры к `/api/order/list/` SalesDrive |
 | `resetCursor` | пройти заявки заново с даты (`null` - с начала окна `lookback`) |
 | `taskStatusValues` | код статуса → ID опции списка колонки статуса в CRM (то же, что `PATCH /settings { crmTaskStatusValues }`) |
+
+### Сайты и маркетплейсы
+
+`POST /crm/sites/import` читает `meta.fields[SALESDRIVE_FIELD_SITE].options` через `/api/order/list/` с параметрами `page=1&limit=1`. Возвращает только поле и список сайтов. Никакие заявки не обрабатываются. Панель объединяет список с текущим по ID. Для сохранения передайте полученные из `GET /crm/sites` значения `field` и `version` вместе с полной выборкой в `PUT /crm/sites`. При конфликте версий сервер вернёт 409.
+
+```json
+{"field":"sajt","version":null,"sites":[{"id":"117","name":"Магазин","active":true,"marketplace":"Rozetka"}]}
+```
+
+У поставщика через `PUT /suppliers/:id/marketplace` задаются разрешённые связи и особые правила.
+
+```json
+{"promotions":["SMART"],"links":[{"marketplace":"Rozetka","supplierName":"","requireExternalId":true}],"sites":[]}
+```
+
+Поле `sites` у поставщика хранит исключения вида `{"site":"117","marketplace":"Prom"}`. Прежние строки совместимы. Исключение приоритетнее общей привязки и само разрешает площадку. По умолчанию требуется ID. Общие значения шаблона `order.site` и `order.marketplace` доступны независимо от акции. Для акционной доставки с ТТН поставщика используются `marketplace.name`, `marketplace.externalId` и `marketplace.error`. См. `MARKETPLACE-RU.md`.
 
 ### POST `/crm/dictionaries/import`
 

@@ -170,6 +170,69 @@ export async function checkOrders(ids: number[]): Promise<number> {
 
 type CheckedOrder = Prisma.OrderGetPayload<{ select: typeof orderSelect }>;
 
+async function saveItemChecks(
+  tx: Prisma.TransactionClient,
+  matches: { item: { id: number }; match: ItemMatch }[],
+  checkedAt: Date,
+  updateCost: boolean
+) {
+  for (const { item, match } of matches) {
+    await tx.orderItem.update({
+      where: { id: item.id },
+      data: {
+        baseStatus: match.status,
+        baseProductId: match.product?.productId ?? null,
+        baseSku: match.product?.sku ?? null,
+        baseModel: match.product?.model ?? null,
+        baseName: match.product?.name ?? null,
+        ownStockQty: match.ownStock,
+        supplierStockQty: match.supplierStock,
+        baseSupplierId: baseSupplier.baseSupplierOf(match),
+        baseCandidates: match.candidates.length
+          ? match.candidates.map(c => ({
+              productId: c.productId,
+              sku: c.sku,
+              model: c.model,
+              name: c.name,
+              ownStock: c.ownStock,
+              supplierStock: c.supplierStock,
+              supplierId: c.supplierId,
+              active: c.active
+            }))
+          : Prisma.DbNull,
+        ...(updateCost && { purchasePrice: match.product?.purchasePrice ?? null, purchaseCheckedAt: checkedAt }),
+        baseCheckedAt: checkedAt
+      }
+    });
+  }
+}
+
+// Справочная проверка при ошибке. Не запускает принятие решений, повторное оформление или запись в CRM.
+async function inspectFailure(order: CheckedOrder & { updatedAt: Date; placedAt: Date | null; supplierOrderId: string | null; placementUncertain: boolean }) {
+  const values = order.items.map(queryOf).filter((v): v is string => Boolean(v && isSearchable(v)));
+  if (!values.length) throw HttpError.badRequest('Нет подходящих артикулов для поиска в базе товаров');
+  let found: Map<string, BaseProduct[]>;
+  try {
+    found = await lookup(values);
+  } catch (err) {
+    if (err instanceof ProductLookupError) throw HttpError.serviceUnavailable(err.message, { code: err.code });
+    throw err;
+  }
+  const matches = order.items.map(item => {
+    const q = queryOf(item);
+    return { item, match: matchItem(q, q ? found.get(q) : undefined) };
+  });
+  await prisma.$transaction(async tx => {
+    const checkedAt = new Date();
+    const { count } = await tx.order.updateMany({
+      where: { id: order.id, taskStatus: 'FAILED', updatedAt: order.updatedAt },
+      data: { stockCheckedAt: checkedAt, stockCheckError: null, stockCheckAttempts: 0, stockCheckNextAt: null }
+    });
+    if (!count) throw HttpError.conflict('Задание изменилось во время проверки. Обновите карточку.');
+    await saveItemChecks(tx, matches, checkedAt, !order.placedAt && !order.supplierOrderId && !order.placementUncertain);
+  });
+}
+
 /** Сохранить результат по позициям и перевести задание. Возвращает true, если задание ждёт решения */
 async function applyResult(o: CheckedOrder, found: Map<string, BaseProduct[]>): Promise<boolean> {
   const checkedAt = new Date();
@@ -186,36 +249,7 @@ async function applyResult(o: CheckedOrder, found: Map<string, BaseProduct[]>): 
   let supplierDecision: baseSupplier.BaseSupplierDecision | null = null;
   let supplierChanged = false;
   const moved = await prisma.$transaction(async tx => {
-    for (const { item, match } of matches) {
-      await tx.orderItem.update({
-        where: { id: item.id },
-        data: {
-          baseStatus: match.status,
-          baseProductId: match.product?.productId ?? null,
-          baseSku: match.product?.sku ?? null,
-          baseModel: match.product?.model ?? null,
-          baseName: match.product?.name ?? null,
-          ownStockQty: match.ownStock,
-          supplierStockQty: match.supplierStock,
-          baseSupplierId: baseSupplier.baseSupplierOf(match),
-          baseCandidates: match.candidates.length
-            ? match.candidates.map(c => ({
-                productId: c.productId,
-                sku: c.sku,
-                model: c.model,
-                name: c.name,
-                ownStock: c.ownStock,
-                supplierStock: c.supplierStock,
-                supplierId: c.supplierId,
-                active: c.active
-              }))
-            : Prisma.DbNull,
-          purchasePrice: match.product?.purchasePrice ?? null,
-          purchaseCheckedAt: checkedAt,
-          baseCheckedAt: checkedAt
-        }
-      });
-    }
+    await saveItemChecks(tx, matches, checkedAt, true);
     // Атомарно: только если задание всё ещё в очереди и не проверено (синхронизация могла его снять/изменить)
     const { count } = await tx.order.updateMany({
       where: { id: o.id, taskStatus: { in: CHECKABLE }, stockCheckedAt: null },
@@ -443,11 +477,16 @@ export async function decide(
 /** Проверить задание по базе заново (например, остатки на складе изменились) */
 export async function recheck(id: number) {
   if (!isEnabled()) throw HttpError.badRequest('Проверка по базе товаров не настроена (PRODUCT_LOOKUP_URL)');
+  const failed = await prisma.order.findFirst({
+    where: { id, taskStatus: 'FAILED' },
+    select: { ...orderSelect, updatedAt: true, placedAt: true, supplierOrderId: true, placementUncertain: true }
+  });
+  if (failed) return inspectFailure(failed);
   const { count } = await prisma.order.updateMany({
     where: { id, taskStatus: { in: CHECKABLE } },
     data: { stockCheckedAt: null, stockCheckAttempts: 0, stockCheckNextAt: null, stockCheckError: null, fulfillment: null }
   });
-  if (!count) throw HttpError.conflict('Перепроверить можно только задание в очереди или ожидающее решения');
+  if (!count) throw HttpError.conflict('Перепроверить можно задание в очереди, с ошибкой или ожидающее решения');
   // Ждало решения только из-за склада - возвращается в очередь; если есть и причина BlackBox - остаётся ждать
   await dropReason(prisma, id, 'OWN_STOCK');
   await tickets.resolveByKey(stockTicketKey(id));

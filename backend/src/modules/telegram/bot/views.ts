@@ -1,3 +1,4 @@
+import { notificationKinds } from '../notification-kinds';
 import type { TaskStatus, TicketSeverity } from '@/generated/prisma/enums';
 import { checkS3 } from '@/lib/s3';
 import { prisma } from '@/lib/prisma';
@@ -14,7 +15,6 @@ import { listForSetup as taskStatusSetup } from '@/modules/crm/crm-task-status';
 import { InlineKeyboard } from 'grammy';
 import type { BotUser } from './context';
 import { describePolicy } from '@/modules/orders/ttn-policy';
-import { computeCrmTaskStatus, CRM_TASK_STATUSES } from '@/modules/crm/crm-task-status';
 import * as refusals from '@/modules/crm/refusal-monitor.service';
 import { ago, cut, esc, fmtDate, maskPhone, SEVERITY_LABEL, TASK_STATUS_LABEL } from './format';
 
@@ -148,7 +148,8 @@ export async function orderView(id: number): Promise<View> {
   const lines = [
     `<b>📦 Задание #${o.id}</b> · CRM <code>${esc(o.originalId)}</code>`,
     `Статус: ${TASK_STATUS_LABEL[o.taskStatus]}${o.attempts ? ` (попыток ${o.attempts})` : ''}`,
-    `В CRM: ${esc(CRM_TASK_STATUSES[computeCrmTaskStatus(o)].label)}`,
+    `SalesDrive: ${esc(o.crmStatusName ?? 'название неизвестно')} · ID ${o.crmStatusId ?? '-'}`,
+    `Автозаказ: ${esc(o.autoOrderStatusText)} · <code>${o.autoOrderStatusCode}</code>`,
     `Поставщик: ${o.supplier ? esc(o.supplier.name ?? '') + (o.supplier.code ? ` (${esc(o.supplier.code)})` : '') : '-'}${o.supplierManual ? ' (вручную)' : ''}`,
     `Отправка: ${ttnIcon(o)} ${esc(describePolicy(o))}${o.supplier?.ttnMode === 'BOTH' ? ' · вариант выбран по ТТН в заявке' : ''}`,
     o.supplierOrderId ? `Заказ у поставщика: <code>${esc(o.supplierOrderId)}</code>` : '',
@@ -472,6 +473,15 @@ export async function keysView(): Promise<View> {
 // Уведомления
 // ---------------------------------------------------------------------------
 
+export function kindsView(user: BotUser): View {
+  const keyboard = new InlineKeyboard();
+  for (const [key, label] of Object.entries(notificationKinds)) {
+    keyboard.text((user.mutedKinds?.includes(key) ? '🔕 ' : '✅ ') + label, 'n:k:' + key).row();
+  }
+  keyboard.text('Назад', 'n:v');
+  return { keyboard, text: '<b>Типы уведомлений</b>\nНажмите для переключения. Действует общий порог важности. Тикеты сохраняются в панели.' };
+}
+
 export function settingsView(user: BotUser): View {
   const text = [
     '<b>⚙️ Уведомления</b>',
@@ -487,6 +497,7 @@ export function settingsView(user: BotUser): View {
   (['LOW', 'MEDIUM', 'HIGH', 'CRITICAL'] as const).forEach(s =>
     kb.text(`${user.minSeverity === s ? '· ' : ''}${SEVERITY_LABEL[s]}`, `n:s:${s}`)
   );
+  kb.row().text('🔔 Типы уведомлений', 'n:k');
   kb.row().text('🔓 Отвязать Telegram', 'n:u');
   return { text, keyboard: kb };
 }
@@ -594,7 +605,7 @@ export async function taskStatusMapView(user: BotUser): Promise<View> {
     `Поле в CRM: ${setup.field ? `<code>${esc(setup.field)}</code>` : '⚠️ не задано (SALESDRIVE_FIELD_TASK_STATUS)'}`,
     'Если поле - список, укажите ID опции для каждого статуса. Без ID пишется текст.',
     '',
-    ...setup.statuses.map(s => `${s.crmValue !== null ? '✅' : '▫️'} ${esc(s.label)} - ${s.crmValue ?? 'текст'}`)
+    ...setup.statuses.map(s => `${s.crmValue !== null ? '✅' : '▫️'} ${esc(s.label)} - ${esc(String(s.crmValue ?? 'текст'))}`)
   ].join('\n');
   const kb = new InlineKeyboard();
   if (user.role === 'ADMIN') {

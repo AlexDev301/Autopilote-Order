@@ -1,5 +1,6 @@
 import { env } from '@/config/env';
-import { appEvents } from '@/lib/events';
+import { notificationKind } from './notification-kinds';
+import { appEvents, type AppEvents } from '@/lib/events';
 import { safeEqual } from '@/lib/crypto';
 import { prisma } from '@/lib/prisma';
 import { GrammyError, webhookCallback, type Bot } from 'grammy';
@@ -110,17 +111,18 @@ export function subscribeNotifications() {
   });
 }
 
-export async function notifyTicket(ticket: Parameters<typeof ticketAlertView>[0]) {
+export async function notifyTicket(ticket: Parameters<typeof ticketAlertView>[0] & Pick<AppEvents['ticket.created'][0], 'productIssue'>) {
   const b = getBot();
   if (!b) return 0;
   const recipients = await prisma.telegramLink.findMany({
     where: { notify: true, user: { isBanned: false } },
-    select: { id: true, chatId: true, minSeverity: true }
+    select: { id: true, chatId: true, minSeverity: true, mutedKinds: true }
   });
   const view = ticketAlertView(ticket);
+  const kind = notificationKind(ticket);
   let sent = 0;
   for (const r of recipients) {
-    if (SEVERITY_RANK[ticket.severity] < SEVERITY_RANK[r.minSeverity]) continue;
+    if (r.mutedKinds.includes(kind) || SEVERITY_RANK[ticket.severity] < SEVERITY_RANK[r.minSeverity]) continue;
     try {
       await b.api.sendMessage(Number(r.chatId), view.text, {
         parse_mode: 'HTML',

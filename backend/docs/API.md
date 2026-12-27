@@ -265,7 +265,7 @@ PATCH принимает `name`, `description`, `scopes`, `allowedIps`, `rateLim
 | POST | `/orders/:id/crm-resync` | user | загрузить заявку из CRM заново (даже без изменений) → `{ outcome, order }` |
 | POST | `/orders/:id/ttn-wait` | user | ТТН не пришла вовремя - снова ждать её `{ hours? }` |
 | POST | `/orders/:id/decision` | user | товар есть на нашем складе: откуда отправка ([ниже](#post-ordersiddecision--откуда-отправка-панель)) |
-| POST | `/orders/:id/stock-check` | user | перепроверить товары по базе и остатки склада |
+| POST | `/orders/:id/stock-check` | user | перепроверить товары по базе и остатки склада. Для FAILED только справочная проверка, без возврата в очередь |
 | POST | `/orders/:id/stock-check/skip` | user | пропустить проверку по базе (задание сразу доступно исполнителю) |
 | POST | `/orders/:id/buyer-check` | user | перепроверить покупателя в BlackBox (мимо кэша) → задание |
 | POST | `/orders/:id/buyer-check/skip` | user | пропустить проверку BlackBox (`buyerRisk: SKIPPED`); 409 - уже проверен |
@@ -984,6 +984,7 @@ POST /orders/:id/marketplace            только если TTN_RECEIVED («А
 | GET | `/tickets/kinds` | scope:tickets:read | типы тикетов для фильтра `kind`: `[{ key, label }]` |
 | GET | `/tickets/:id` | scope:tickets:read | тикет со скриншотами (свежие ссылки) |
 | POST | `/tickets` | scope:tickets:write | создать |
+| POST | `/tickets/bulk` | user / ADMIN | От 1 до 100 ID. Смена статуса `{"action":"STATUS","status":"CLOSE","ids":[1,2]}`. Удаление только для ADMIN `{"action":"DELETE","ids":[1,2]}`. Ответ `{"count":2}` |
 | DELETE | `/tickets/:id` | ADMIN | удаляет тикет вместе с привязками его вложений. Задание и файлы остаются. Ответ 204 |
 | PATCH | `/tickets/:id` | user | `{ "status": "OPEN" \| "PROCESSING" \| "CLOSE" }` |
 | POST | `/tickets/:id/screenshots` | scope:tickets:write + files:write | загрузить скриншоты: multipart, поле `files` (до 10) |
@@ -1266,7 +1267,8 @@ POST /orders/:id/marketplace            только если TTN_RECEIVED («А
 |---|---|---|---|
 | POST | `/telegram/webhook` | секрет | вебхук Telegram (`TELEGRAM_MODE=webhook`; заголовок `X-Telegram-Bot-Api-Secret-Token`) |
 | POST | `/telegram/link-code` | user | код привязки: `{ "code", "expiresAt", "command": "/start <код>", "deepLink": "https://t.me/<бот>?start=<код>" }` |
-| GET | `/telegram/me` | user | своя привязка |
+| GET | `/telegram/me` | user | Своя привязка, доступные типы notificationKinds и список исключений mutedKinds |
+| PATCH | `/telegram/me` | user | Изменить свои настройки. Передайте хотя бы одно поле из `{"notify":true,"minSeverity":"MEDIUM","mutedKinds":["lowBalance","placement"]}`. Пустой массив включает все типы |
 | DELETE | `/telegram/me` | user | отвязать свой Telegram |
 | GET | `/telegram/links` | ADMIN | все привязки |
 | DELETE | `/telegram/links/:id` | ADMIN | отвязать |

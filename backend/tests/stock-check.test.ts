@@ -186,6 +186,50 @@ describe.skipIf(!HAS_TEST_DB)('База товаров: проверка зад�
     return order;
   }
 
+  it('проверка при ошибке обновляет остатки и стоимость без смены статуса, поставщика или решения', async () => {
+    const o = await makeOrder('810', [{ sku: 'BB' }]);
+    await prisma.order.update({ where: { id: o.id }, data: { taskStatus: 'FAILED', failReason: 'OUT_OF_STOCK',
+      errorMessage: 'Нет товара', fulfillment: 'SUPPLIER', attempts: 2 } });
+    base.BB = [product(77, 'BB', 'BB', 5, { price_cost: 222, supplier_id: 9 })];
+    expect(await stock.checkOrders([o.id])).toBe(0);
+    await stock.recheck(o.id);
+    const result = await orders.getById(o.id);
+    expect(result).toMatchObject({ taskStatus: 'FAILED', attempts: 2, supplierId: o.supplierId, fulfillment: 'SUPPLIER',
+      errorMessage: 'Нет товара', failReason: 'OUT_OF_STOCK', autoOrderStatusCode: 'OUT_OF_STOCK',
+      autoOrderStatusText: 'Немає товару у постачальника' });
+    expect(result.items[0]).toMatchObject({ baseStatus: 'FOUND', ownStockQty: 5 });
+    expect(result.items[0].purchasePrice?.toString()).toBe('222');
+    expect(await prisma.ticket.count()).toBe(0);
+    expect(await prisma.crmOutbox.count()).toBe(0);
+    expect(await orders.claimNext({}, undefined)).toBeNull();
+  });
+
+  it('после размещения сохраняет старую стоимость, при сбое базы сохраняет прежний результат', async () => {
+    const o = await makeOrder('811', [{ sku: 'BB' }]);
+    await prisma.order.update({ where: { id: o.id }, data: { taskStatus: 'FAILED', supplierOrderId: 'abc' } });
+    await prisma.orderItem.updateMany({ where: { orderId: o.id }, data: { purchasePrice: 123 } });
+    base.BB = [product(77, 'BB', 'BB', 8, { price_cost: 222 })];
+    await stock.recheck(o.id);
+    failWith = new Error('Offline');
+    await expect(stock.recheck(o.id)).rejects.toThrow();
+    const result = await orders.getById(o.id);
+    expect(result.items[0].purchasePrice?.toString()).toBe('123');
+    expect(result.items[0].ownStockQty).toBe(8);
+    expect(result.taskStatus).toBe('FAILED');
+  });
+
+  it('отбрасывает результат после смены статуса во время поиска', async () => {
+    const o = await makeOrder('812', [{ sku: 'BC' }]);
+    await prisma.order.update({ where: { id: o.id }, data: { taskStatus: 'FAILED' } });
+    const original = globalThis.fetch;
+    vi.stubGlobal('fetch', async (...args: Parameters<typeof fetch>) => {
+      await prisma.order.update({ where: { id: o.id }, data: { taskStatus: 'CANCELED' } });
+      return original(...args);
+    });
+    await expect(stock.recheck(o.id)).rejects.toThrow(/изменилось/);
+    expect((await orders.getById(o.id)).items[0].baseCheckedAt).toBeNull();
+  });
+
   it('шаблон без списания не требует повторного запроса закупочных цен', async () => {
     const o = await makeOrder('5802', [{ sku: 'COD' }]);
     await prisma.supplier.update({ where: { id: o.supplierId! }, data: { paymentMode: 'BALANCE', trackBalance: true } });

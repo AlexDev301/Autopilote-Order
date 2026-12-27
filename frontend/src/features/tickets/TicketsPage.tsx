@@ -17,7 +17,7 @@ import {
 import { DatePickerInput } from '@mantine/dates';
 import { useDebouncedCallback } from '@mantine/hooks';
 import { modals } from '@mantine/modals';
-import { IconTrash, IconChevronDown, IconFilterOff, IconSearch, IconTicket } from '@tabler/icons-react';
+import { IconChecks, IconTrash, IconChevronDown, IconFilterOff, IconSearch, IconTicket } from '@tabler/icons-react';
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { DataTable } from 'mantine-datatable';
 import { useState } from 'react';
@@ -78,6 +78,45 @@ export default function TicketsPage() {
 
   const { hasRole } = useAuth();
   const queryClient = useQueryClient();
+  // Выбор ограничен одной страницей и текущими фильтрами.
+  const scope = JSON.stringify(query);
+  const [selection, select] = useState<{ scope: string; ids: number[] } | null>(null);
+  const active = selection?.scope === scope;
+  if (selection && !active) select(null);
+  const selected =
+    active && !tickets.isPlaceholderData ? (tickets.data?.items ?? []).filter(t => selection.ids.includes(t.id)) : [];
+  const bulk = useMutation({
+    mutationFn: ticketsApi.bulk,
+    onSuccess: (_, payload) => {
+      select(null);
+      if (payload.action === 'DELETE' && (query.page ?? 1) > 1 && tickets.data?.items.length === payload.ids.length)
+        url.set({ page: (query.page ?? 1) - 1 });
+    },
+    onSettled: () => queryClient.invalidateQueries({ queryKey: qk.tickets.all }),
+    meta: { successMessage: 'Тикеты обновлены' }
+  });
+  const confirmBulk = (action: TicketStatus | 'DELETE') => {
+    const ids = selected.map(t => t.id);
+    if (!ids.length) return;
+    const deleting = action === 'DELETE';
+    modals.openConfirmModal({
+      title: deleting
+        ? `Удалить тикеты (${ids.length})?`
+        : `Установить статус «${TICKET_STATUS[action].label}» (${ids.length})?`,
+      children: (
+        <Stack gap="xs">
+          <Text size="sm">
+            Выбраны № {ids.slice(0, 8).join(', ')}
+            {ids.length > 8 && ` и ещё ${ids.length - 8}`}
+          </Text>
+          {deleting && <Text size="sm">Восстановить тикеты будет нельзя. Задания и файлы сохранятся.</Text>}
+        </Stack>
+      ),
+      labels: { confirm: deleting ? 'Удалить' : 'Применить', cancel: 'Отмена' },
+      confirmProps: deleting ? { color: 'red' } : {},
+      onConfirm: () => bulk.mutate(deleting ? { action: 'DELETE', ids } : { action: 'STATUS', ids, status: action })
+    });
+  };
   const remove = useMutation({
     mutationFn: ticketsApi.remove,
     onSuccess: () => {
@@ -289,6 +328,55 @@ export default function TicketsPage() {
         </Group>
       </Card>
 
+      <Group mb="sm" gap="xs">
+        <Button
+          size="xs"
+          variant="light"
+          leftSection={<IconChecks size={16} />}
+          disabled={bulk.isPending || tickets.isPlaceholderData || (!tickets.data?.items.length && !active)}
+          onClick={() => select(active ? null : { scope, ids: [] })}
+        >
+          {active ? 'Отменить выбор' : 'Выбрать тикеты'}
+        </Button>
+        {active && (
+          <>
+            <Text size="sm">
+              На странице выбрано {selected.length} из {tickets.data?.items.length ?? 0}
+            </Text>
+            <Menu position="bottom-start">
+              <Menu.Target>
+                <Button
+                  size="xs"
+                  variant="default"
+                  disabled={!selected.length || bulk.isPending}
+                  rightSection={<IconChevronDown size={14} />}
+                >
+                  Изменить статус
+                </Button>
+              </Menu.Target>
+              <Menu.Dropdown>
+                {toSelectData(TICKET_STATUS).map(s => (
+                  <Menu.Item key={s.value} onClick={() => confirmBulk(s.value as TicketStatus)}>
+                    {s.label}
+                  </Menu.Item>
+                ))}
+              </Menu.Dropdown>
+            </Menu>
+            {hasRole('ADMIN') && (
+              <Button
+                color="red"
+                variant="light"
+                size="xs"
+                disabled={!selected.length || bulk.isPending}
+                leftSection={<IconTrash size={14} />}
+                onClick={() => confirmBulk('DELETE')}
+              >
+                Удалить выбранные
+              </Button>
+            )}
+          </>
+        )}
+      </Group>
       {tickets.isError ? (
         <QueryError error={tickets.error} onRetry={() => void tickets.refetch()} />
       ) : (
@@ -298,6 +386,13 @@ export default function TicketsPage() {
             horizontalSpacing="md"
             verticalSpacing="sm"
             records={tickets.data?.items ?? []}
+            {...(active && {
+              selectedRecords: selected,
+              onSelectedRecordsChange: (rows: Ticket[]) => select({ scope, ids: rows.map(t => t.id) }),
+              isRecordSelectable: () => !bulk.isPending && !tickets.isPlaceholderData,
+              allRecordsSelectionCheckboxProps: { 'aria-label': 'Выбрать все тикеты на странице' },
+              getRecordSelectionCheckboxProps: (t: Ticket) => ({ 'aria-label': `Выбрать тикет №${t.id}` })
+            })}
             fetching={tickets.isFetching}
             totalRecords={tickets.data?.total ?? 0}
             page={query.page ?? 1}
@@ -363,7 +458,7 @@ export default function TicketsPage() {
                 render: t => (
                   <Group gap="xs" wrap="nowrap">
                     <TicketStatusMenu ticket={t} />
-                    {hasRole('ADMIN') && (
+                    {!active && hasRole('ADMIN') && (
                       <Tooltip label="Удалить тикет">
                         <ActionIcon
                           variant="subtle"

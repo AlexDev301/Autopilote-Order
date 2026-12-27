@@ -40,10 +40,9 @@ export function LoginPage() {
       <aside className={classes.brand}>
         <Stack gap="xl" maw={420}>
           <Group gap="md">
-            {/* На тёмном фоне буквы белые, красная черта остаётся фирменной */}
-            <LogoMark height={44} color="white" />
+            <LogoMark height={44} dark />
             <Text fw={750} fz={22} c="white">
-              AutoOrder
+              Autopilote Order
             </Text>
           </Group>
           <Title order={1} c="white" fz={34} lh={1.15}>
@@ -60,7 +59,10 @@ export function LoginPage() {
         <Paper w="100%" maw={400} p="xl" withBorder shadow="md">
           {/* На узких экранах левой панели нет - показываем знак над формой */}
           <Box hiddenFrom="md" mb="lg">
-            <LogoMark height={36} />
+            <Group gap="sm">
+              <LogoMark height={36} />
+              <Text fw={750}>Autopilote Order</Text>
+            </Group>
           </Box>
           {challenge ? (
             <TwoFactorStep challengeToken={challenge} onBack={() => setChallenge(null)} />

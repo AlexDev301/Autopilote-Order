@@ -359,7 +359,7 @@ export async function setupTwoFactor(userId: number) {
     where: { id: userId },
     data: { twoFactorSecret: encrypt(secret), twoFactorLastCounter: null }
   });
-  return { secret, otpauthUrl: otpauthUrl(secret, user.email, env.JWT_ISSUER) };
+  return { secret, otpauthUrl: otpauthUrl(secret, user.email, env.JWT_ISSUER === 'auto-order' ? 'Autopilote Order' : env.JWT_ISSUER) };
 }
 
 /** Шаг 2: пользователь вводит код из приложения - включаем 2FA */

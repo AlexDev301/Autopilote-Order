@@ -676,6 +676,7 @@ export async function reportPlacement(id: number, dto: PlacementResultDto, auth:
       severity: aborted ? 'MEDIUM' : 'HIGH',
       orderId: id,
       dedupeKey: `order:${id}:placement`,
+      productIssue: dto.reason === 'OUT_OF_STOCK' || dto.reason === 'PRICE_CHANGED' ? dto.reason : undefined,
       screenshots: screenshotsFrom(dto)
     });
   }
@@ -747,6 +748,7 @@ export async function reportUnavailable(id: number, dto: UnavailableDto, auth: A
     severity: 'HIGH',
     orderId: id,
     dedupeKey: `order:${id}:unavailable`,
+    productIssue: onlyPrice ? 'PRICE_CHANGED' : 'OUT_OF_STOCK',
     screenshots: screenshotsFrom(dto)
   });
   await attachScreenshots(id, [dto.screenshotKey]);

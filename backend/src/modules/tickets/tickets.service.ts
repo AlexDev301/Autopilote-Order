@@ -12,6 +12,7 @@ export type CreateTicketInput = {
   severity: TicketSeverity;
   /** Пока открыт тикет с этим ключом - новый не создаём (антиспам алармов) */
   dedupeKey?: string;
+  productIssue?: AppEvents['ticket.created'][0]['productIssue'];
   orderId?: number | null;
   /** Внешняя ссылка (url) или файл, уже загруженный в S3 через /files (storageKey) */
   screenshots?: ScreenshotInput[];
@@ -102,7 +103,7 @@ export async function create(input: CreateTicketInput) {
     }
     throw err;
   }
-  publishTicket(ticket);
+  publishTicket({ ...ticket, productIssue: input.productIssue });
   return presentTicket(ticket);
 }
 
@@ -253,4 +254,20 @@ export async function setStatus(id: number, status: TicketStatus) {
     where: { id },
     data: { status, resolvedAt: status === 'CLOSE' ? new Date() : null }
   });
+}
+
+/** Одна операция на выбранные ID. Удаление затрагивает только тикеты и ссылки на скриншоты. */
+export async function bulk(ids: number[], status: TicketStatus | null) {
+  const where = { id: { in: ids } };
+  try {
+    if (status === null) return await prisma.ticket.deleteMany({ where });
+    return await prisma.ticket.updateMany({
+      where: { ...where, status: { not: status } },
+      data: { status, resolvedAt: status === 'CLOSE' ? new Date() : null }
+    });
+  } catch (err) {
+    if (err instanceof Prisma.PrismaClientKnownRequestError && err.code === 'P2002')
+      throw HttpError.conflict('Уже есть открытый тикет с такой причиной. Выберите по одному тикету на каждую причину.');
+    throw err;
+  }
 }

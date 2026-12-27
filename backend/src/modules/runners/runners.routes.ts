@@ -355,7 +355,7 @@ r.post('/2fa/:action', keyAuth, limiter, async (req, res) => {
         if (state.secret) throw HttpError.conflict('2FA уже включена');
         const secret = generateSecret();
         state.pending = { secret: encrypt(secret), session: hash, expires: Date.now() + 600_000 };
-        return { secret, otpauthUrl: otpauthUrl(secret, key.name + ' #' + key.apiKeyId, 'AutoOrder Runner') };
+        return { secret, otpauthUrl: otpauthUrl(secret, key.name + ' #' + key.apiKeyId, 'Autopilote Order Runner') };
       }
       const code = otp.parse(req.body?.code);
       if (action === 'enable') {

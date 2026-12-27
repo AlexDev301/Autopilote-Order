@@ -7,6 +7,8 @@ export type AppEvents = {
     {
       id: number;
       title: string;
+      dedupeKey?: string | null;
+      productIssue?: 'OUT_OF_STOCK' | 'PRICE_CHANGED';
       massage: string | null;
       severity: TicketSeverity;
       source: TicketSource;

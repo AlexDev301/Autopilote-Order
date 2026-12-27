@@ -67,6 +67,18 @@ ticketsRouter.get('/kinds', authenticate({ scopes: ['tickets:read'] }), (_req, r
   res.json(Object.entries(ticketsService.TICKET_KINDS).map(([key, k]) => ({ key, label: k.label })));
 });
 
+const bulkIds = z.array(z.int().positive().max(2147483647)).min(1).max(100).transform(ids => [...new Set(ids)]);
+const bulkBody = z.discriminatedUnion('action', [
+  z.object({ action: z.literal('DELETE'), ids: bulkIds }),
+  z.object({ action: z.literal('STATUS'), ids: bulkIds, status: ticketStatus })
+]);
+ticketsRouter.post('/bulk', authenticate({ allow: ['user'] }), validate({ body: bulkBody }), async (req, res) => {
+  const body = req.validated.body as z.infer<typeof bulkBody>;
+  if (body.action === 'DELETE' && (req.auth?.type !== 'user' || req.auth.role !== 'ADMIN'))
+    throw HttpError.forbidden('Удалять тикеты может только администратор');
+  res.json(await ticketsService.bulk(body.ids, body.action === 'DELETE' ? null : body.status));
+});
+
 ticketsRouter.get(
   '/:id',
   authenticate({ scopes: ['tickets:read'] }),

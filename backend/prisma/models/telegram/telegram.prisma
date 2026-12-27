@@ -8,6 +8,7 @@ model TelegramLink {
   username       String?
   // Уведомления о тикетах/алармах
   notify         Boolean        @default(true)
+  mutedKinds     String[]       @default([]) @map("muted_kinds")
   minSeverity    TicketSeverity @default(MEDIUM) @map("min_severity")
   createdAt      DateTime       @default(now()) @map("created_at")
   lastSeenAt     DateTime?      @map("last_seen_at")

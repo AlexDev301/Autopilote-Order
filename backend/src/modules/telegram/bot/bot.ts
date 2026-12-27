@@ -1,3 +1,4 @@
+import { kindKeys } from '../notification-kinds';
 import * as apiKeys from '@/modules/api-keys/api-keys.service';
 import { DICTIONARIES, importDictionaries } from '@/modules/crm/crm-dictionaries.service';
 import * as sync from '@/modules/crm/crm-sync.service';
@@ -59,7 +60,7 @@ export const BOT_COMMANDS = [
 ];
 
 const HELP = [
-  '<b>Управление сервисом автозаказа</b>',
+  '<b>Autopilote Order</b>',
   '',
   '/status - статус: очередь, CRM, лимиты, тикеты, S3',
   '/orders - задания с фильтром по статусу',
@@ -130,7 +131,7 @@ const user = (ctx: BotContext) => ctx.user as BotUser;
 
 async function refreshUser(ctx: BotContext) {
   const link = await links.findByTelegramId(ctx.from!.id);
-  if (link) ctx.user = { ...user(ctx), notify: link.notify, minSeverity: link.minSeverity };
+  if (link) ctx.user = { ...user(ctx), notify: link.notify, mutedKinds: link.mutedKinds, minSeverity: link.minSeverity };
 }
 
 export function createBot(token: string, config?: BotConfig<BotContext>) {
@@ -199,7 +200,7 @@ export function createBot(token: string, config?: BotConfig<BotContext>) {
       username: link.user.username,
       role: link.user.role,
       notify: link.notify,
-      minSeverity: link.minSeverity
+      mutedKinds: link.mutedKinds, minSeverity: link.minSeverity
     };
     void links.touch(link.id);
     await next();
@@ -498,6 +499,17 @@ export function createBot(token: string, config?: BotConfig<BotContext>) {
     });
     await refreshUser(ctx);
     await render(ctx, views.settingsView(user(ctx)));
+  }));
+  bot.callbackQuery('n:k', act(async ctx => render(ctx, views.kindsView(user(ctx)))));
+  bot.callbackQuery(/^n:k:([a-zA-Z]+)$/, act(async ctx => {
+    const key = (ctx.match as RegExpMatchArray)[1]!;
+    if (!kindKeys.some(k => k === key)) return;
+    const muted = new Set(user(ctx).mutedKinds);
+    if (muted.has(key)) muted.delete(key);
+    else muted.add(key);
+    await links.updateSettings(user(ctx).linkId, { mutedKinds: [...muted] });
+    await refreshUser(ctx);
+    await render(ctx, views.kindsView(user(ctx)));
   }));
   bot.callbackQuery('n:u', act(async ctx => {
     await render(ctx, {

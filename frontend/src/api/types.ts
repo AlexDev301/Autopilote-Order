@@ -174,6 +174,8 @@ export interface Order {
   /** Повтор после временной ошибки исполнителя - не раньше (до этого задание исполнителю не выдаётся) */
   retryAt: ISODate | null;
   crmTaskStatus: string | null;
+  autoOrderStatusCode?: string;
+  autoOrderStatusText?: string;
   crmStatusName?: string | null;
   crmRefusal?: boolean;
   refusalShipment?: 'BEFORE' | 'AFTER' | 'UNKNOWN' | null;
@@ -1071,6 +1073,8 @@ export interface TelegramLink {
   username: string | null;
   notify: boolean;
   minSeverity: TicketSeverity;
+  mutedKinds: string[];
+  notificationKinds?: Record<string, string>;
   createdAt: ISODate;
   lastSeenAt: ISODate | null;
   user?: { username: string };

@@ -78,6 +78,13 @@ const OWN_STOCK_FROM = new Set<Order['taskStatus']>(['NEW', 'FAILED', 'CANCELED'
 const DECISION = new Set<Order['taskStatus']>(['AWAITING_DECISION', 'OWN_STOCK']);
 const LOCKED = new Set<Order['taskStatus']>(['PROCESSING', 'TTN_RECEIVED']);
 
+function crmColumnStatus(order: Order) {
+  const name = order.crmStatusName?.trim() || (order.crmStatusId ? `ID ${order.crmStatusId}` : '');
+  const code = order.crmTaskStatus?.trim() || order.autoOrderStatusCode;
+  if (!name) return orDash(code);
+  return code ? `${name} (${code})` : name;
+}
+
 export default function OrderPage() {
   const id = Number(useParams().id);
   const order = useQuery({
@@ -218,7 +225,7 @@ function OrderView({ order }: { order: Order }) {
                   Отправить со своего склада
                 </Menu.Item>
               )}
-              {lookup.data?.enabled && ['NEW', 'AWAITING_DECISION'].includes(order.taskStatus) && (
+              {lookup.data?.enabled && (checkable || order.taskStatus === 'FAILED') && (
                 <Menu.Item
                   leftSection={<IconDatabaseSearch size={16} />}
                   disabled={recheckStock.isPending}
@@ -586,12 +593,11 @@ function OrderView({ order }: { order: Order }) {
               <InfoGrid
                 cols={1}
                 items={[
-                  { label: 'Статус заявки SalesDrive', value: <CrmLabel order={order} /> },
-                  { label: 'Код автозаказа', value: orDash(order.crmTaskStatus) },
+                  { label: 'Статус в колонке CRM', value: crmColumnStatus(order) },
                   { label: 'Последняя ручная правка задания', hidden: !order.manualTaskChange,
                     value: order.manualTaskChange ? `${TASK_STATUS[order.manualTaskChange.from].label} → ${TASK_STATUS[order.manualTaskChange.to].label}, пользователь #${order.manualTaskChange.userId}, ${formatDateTime(order.manualTaskChange.at)}` : '-' },
                   { label: 'Автозаказ', value: order.autoOrder ? 'включён' : 'выключен' },
-                  { label: 'Авто ТТН', value: order.setupTransportNumber ? 'да' : 'нет' },
+                  { label: 'Авто ТТН', value: order.setupTransportNumber ? 'Передать ТТН на маркетплейс по шаблону' : 'нет' },
                   {
                     label: 'Отказ покупателя',
                     value: order.refusalStage

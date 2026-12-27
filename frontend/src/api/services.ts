@@ -296,6 +296,8 @@ export const templatesApi = {
 
 // ── Тикеты ─────────────────────────────────────────────────────────────────
 export const ticketsApi = {
+  bulk: (payload: { ids: number[] } & ({ action: 'DELETE' } | { action: 'STATUS'; status: TicketStatus })) =>
+    http.post<{ count: number }>('/tickets/bulk', payload).then(r => r.data),
   list: (q: TicketsQuery) => {
     const csv = (v: string | string[] | undefined) => (Array.isArray(v) ? v.join(',') || undefined : v);
     return http
@@ -455,6 +457,8 @@ export const productLookupApi = {
 };
 
 export const telegramApi = {
+  configure: (settings: Partial<Pick<TelegramLink, 'notify' | 'minSeverity' | 'mutedKinds'>>) =>
+    http.patch<TelegramLink>('/telegram/me', settings).then(r => r.data),
   me: () => http.get<TelegramLink | null>('/telegram/me').then(r => r.data),
   unlinkMe: () => http.delete('/telegram/me').then(() => undefined),
   createLinkCode: () => http.post<TelegramLinkCode>('/telegram/link-code').then(r => r.data),

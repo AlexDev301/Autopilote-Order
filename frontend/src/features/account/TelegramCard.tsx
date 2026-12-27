@@ -1,15 +1,32 @@
-import { Alert, Badge, Button, Card, Code, Group, Paper, Stack, Text, ThemeIcon, Title } from '@mantine/core';
+import {
+  Checkbox,
+  Select,
+  SimpleGrid,
+  Switch,
+  Alert,
+  Badge,
+  Button,
+  Card,
+  Code,
+  Group,
+  Paper,
+  Stack,
+  Text,
+  ThemeIcon,
+  Title
+} from '@mantine/core';
 import { modals } from '@mantine/modals';
 import { IconBrandTelegram, IconExternalLink, IconLinkOff } from '@tabler/icons-react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { QRCodeSVG } from 'qrcode.react';
 
 import { qk } from '@/api/query-keys';
+import type { TelegramLink } from '@/api/types';
 import { telegramApi } from '@/api/services';
-import { CopyValue, EnumBadge, QueryError } from '@/components/ui';
+import { CopyValue, QueryError } from '@/components/ui';
 import { getHttpStatus } from '@/lib/errors';
 import { formatDateTime, formatRelative } from '@/lib/format';
-import { SEVERITY } from '@/lib/labels';
+import { SEVERITY, toSelectData } from '@/lib/labels';
 
 export function TelegramCard() {
   const queryClient = useQueryClient();
@@ -46,20 +63,7 @@ export function TelegramCard() {
           <Text size="sm" c="dimmed">
             С {formatDateTime(link.data.createdAt)} · активность {formatRelative(link.data.lastSeenAt)}
           </Text>
-          <Group gap={6}>
-            <Text size="sm">Уведомления:</Text>
-            {link.data.notify ? (
-              <>
-                <Text size="sm">важность от</Text>
-                <EnumBadge value={link.data.minSeverity} map={SEVERITY} />
-              </>
-            ) : (
-              <Badge color="gray">выключены</Badge>
-            )}
-          </Group>
-          <Text size="xs" c="dimmed">
-            Порог уведомлений меняется в самом боте: команда /settings
-          </Text>
+          <Preferences link={link.data} />
           <Group>
             <Button
               variant="light"
@@ -150,5 +154,67 @@ export function TelegramCard() {
         )
       )}
     </Card>
+  );
+}
+
+function Preferences({ link }: { link: TelegramLink }) {
+  const client = useQueryClient();
+  const save = useMutation({
+    mutationFn: telegramApi.configure,
+    onSuccess: data => {
+      client.setQueryData(qk.telegram.me, data);
+      void client.invalidateQueries({ queryKey: qk.telegram.links });
+    }
+  });
+  const kinds = Object.entries(link.notificationKinds ?? {});
+  const muted = new Set(link.mutedKinds);
+  return (
+    <Stack gap="sm">
+      <Switch
+        label="Присылать уведомления"
+        checked={link.notify}
+        disabled={save.isPending}
+        onChange={e => save.mutate({ notify: e.currentTarget.checked })}
+      />
+      <Select
+        label="Минимальная важность"
+        data={toSelectData(SEVERITY)}
+        value={link.minSeverity}
+        disabled={save.isPending}
+        allowDeselect={false}
+        onChange={v => v && save.mutate({ minSeverity: v as TelegramLink['minSeverity'] })}
+      />
+      <Group justify="space-between">
+        <Text size="sm" fw={600}>
+          Типы уведомлений
+        </Text>
+        <Button
+          size="compact-xs"
+          variant="subtle"
+          disabled={save.isPending || !muted.size}
+          onClick={() => save.mutate({ mutedKinds: [] })}
+        >
+          Включить все
+        </Button>
+      </Group>
+      <Text size="xs" c="dimmed">
+        В Telegram приходят выбранные события от указанной важности. Тикеты в панели сохраняются. Настройки применяются
+        сразу и доступны в боте по команде /settings.
+      </Text>
+      <SimpleGrid cols={{ base: 1, sm: 2 }} spacing="xs">
+        {kinds.map(([key, label]) => (
+          <Checkbox
+            key={key}
+            size="sm"
+            label={label}
+            checked={!muted.has(key)}
+            disabled={save.isPending}
+            onChange={e =>
+              save.mutate({ mutedKinds: e.currentTarget.checked ? [...muted].filter(k => k !== key) : [...muted, key] })
+            }
+          />
+        ))}
+      </SimpleGrid>
+    </Stack>
   );
 }

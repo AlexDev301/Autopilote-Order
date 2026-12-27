@@ -7,6 +7,7 @@ export type BotUser = {
   username: string;
   role: UserRole;
   notify: boolean;
+  mutedKinds?: string[];
   minSeverity: 'LOW' | 'MEDIUM' | 'HIGH' | 'CRITICAL';
 };
 

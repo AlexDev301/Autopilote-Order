@@ -1,4 +1,5 @@
 import type { Order } from '@/generated/prisma/client';
+import { CRM_TASK_STATUSES, computeCrmTaskStatus } from './crm-task-status';
 import { prisma } from '@/lib/prisma';
 import * as settings from '@/modules/settings/settings.service';
 
@@ -102,7 +103,10 @@ export function displayStatus(o: Order, index: Awaited<ReturnType<typeof statusI
         ? 'AFTER'
         : shipmentAtRefusal(o, null, o.crmUpdatedAt ?? o.syncedAt ?? new Date())
       : null;
+  const autoCode = computeCrmTaskStatus(o);
   return {
+    autoOrderStatusCode: autoCode,
+    autoOrderStatusText: CRM_TASK_STATUSES[autoCode].label,
     shipmentKnown:
       !!o.shipmentConfirmedAt ||
       !!(o.crmStatusId && index.shipped.has(o.crmStatusId)) ||

@@ -1,3 +1,4 @@
+import { notificationKinds } from './notification-kinds';
 import { env } from '@/config/env';
 import { randomToken, sha256 } from '@/lib/crypto';
 import { hashPassword } from '@/lib/hash';
@@ -56,7 +57,7 @@ export async function findByTelegramId(telegramUserId: number) {
   });
 }
 
-export async function updateSettings(linkId: number, data: { notify?: boolean; minSeverity?: TicketSeverity }) {
+export async function updateSettings(linkId: number, data: { notify?: boolean; minSeverity?: TicketSeverity; mutedKinds?: string[] }) {
   return prisma.telegramLink.update({ where: { id: linkId }, data });
 }
 
@@ -78,7 +79,7 @@ export async function list() {
 
 export async function getForUser(userId: number) {
   const l = await prisma.telegramLink.findUnique({ where: { userId } });
-  return l ? present(l) : null;
+  return l ? { ...present(l), notificationKinds } : null;
 }
 
 export async function unlink(id: number) {

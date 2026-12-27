@@ -174,6 +174,18 @@ export interface Order {
   /** Повтор после временной ошибки исполнителя - не раньше (до этого задание исполнителю не выдаётся) */
   retryAt: ISODate | null;
   crmTaskStatus: string | null;
+  crmStatusName?: string | null;
+  crmRefusal?: boolean;
+  refusalShipment?: 'BEFORE' | 'AFTER' | 'UNKNOWN' | null;
+  refusalManualBy?: number | null;
+  shipmentKnown?: boolean;
+  shipmentConfirmedAt?: ISODate | null;
+  manualTaskChange?: {from: TaskStatus; to: TaskStatus; userId:number; at:ISODate} | null;
+  cancellationState?: string | null;
+  crmWriteEnabled?: boolean;
+  crmWriteState?: string | null;
+  pendingCrmStatus?: number | null;
+  crmOptions?: {id:number;name:string;refusal:boolean}[];
   refusedAt: ISODate | null;
   refusalStage: RefusalStage | null;
   rejectionReasonId: number | null;
@@ -301,7 +313,7 @@ export interface OrdersQuery {
   deliveryMethodIds?: number[];
   paymentMethodIds?: number[];
   supplierStatusIds?: number[];
-  taskStatus?: (TaskStatus | 'WAITING_TOP_UP')[];
+  taskStatus?: (TaskStatus | 'WAITING_TOP_UP' | 'REFUSED')[];
   supplierId?: number;
   autoOrder?: boolean;
   setupTransportNumber?: boolean;
@@ -851,7 +863,7 @@ export interface BlackboxSettings {
   action: 'HOLD' | 'FLAG';
 }
 
-export type CrmStatusRole = 'REFUSAL' | 'ON_PLACED' | 'ON_TTN' | 'ON_FAILED' | 'DELIVERED' | 'RETURNED';
+export type CrmStatusRole = 'SHIPPED' | 'REFUSAL' | 'ON_PLACED' | 'ON_TTN' | 'ON_FAILED' | 'DELIVERED' | 'RETURNED';
 export interface CrmStatusItem {
   name: string;
   id: number | null;

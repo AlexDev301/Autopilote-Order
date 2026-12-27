@@ -40,6 +40,7 @@ import { PAGE_SIZES, useUrlParams } from '@/lib/use-url-params';
 
 import { useSupplierOptions } from '../suppliers/hooks';
 
+import { CrmLabel, RefusalBadge } from './OrderStatus';
 import { OrderTotals } from './OrderTotals';
 
 const numberList = (value?: string) =>
@@ -68,6 +69,7 @@ const fields = [
 ] as const;
 const statusOptions = [
   ...TASK_STATUSES.map(s => ({ value: s, label: TASK_STATUS[s].label })),
+  { value: 'REFUSED', label: 'Отказ покупателя' },
   { value: 'WAITING_TOP_UP', label: 'Ожидание пополнения' }
 ];
 
@@ -402,20 +404,24 @@ export default function OrdersPage() {
             columns={[
               {
                 accessor: 'originalId',
-                title: 'CRM №',
+                title: 'Заявка CRM',
                 render: o => (
-                  <Text fw={600} size="sm" className="tabular-nums">
-                    #{o.originalId}
-                  </Text>
+                  <Stack gap={3} align="flex-start">
+                    <Text fw={600} size="sm" className="tabular-nums">#{o.originalId}</Text>
+                    <CrmLabel order={o} compact />
+                  </Stack>
                 )
               },
               {
                 accessor: 'taskStatus',
-                title: 'Статус',
+                title: 'Задание',
                 render: o => (
-                  <Stack gap={2} align="flex-start">
+                  <Stack gap={2} align="flex-start" miw={172}>
+                    <RefusalBadge order={o} />
                     <Group gap={4} wrap="nowrap">
-                      {o.balanceWait ? (
+                      {(o.refusedAt || o.crmRefusal) ? (
+                        <Text size="xs" c="dimmed">{TASK_STATUS[o.taskStatus].label}</Text>
+                      ) : o.balanceWait ? (
                         <Tooltip label={o.blockedReason} multiline w={280} withArrow>
                           <Badge color="orange" variant="light">
                             {o.balanceWait}

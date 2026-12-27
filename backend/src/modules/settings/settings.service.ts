@@ -24,6 +24,7 @@ export const refusalMonitoringSchema = z.object({
 /** Роли статуса заявки SalesDrive в сервисе */
 export const CRM_STATUS_ROLES = {
   REFUSAL: 'Отказ покупателя (мониторинг отказов)',
+  SHIPPED: 'Посылка передана перевозчику (факт отправки)',
   ON_PLACED: 'Ставить, когда заказ размещён у поставщика',
   ON_TTN: 'Ставить, когда получена ТТН',
   ON_FAILED: 'Ставить при ошибке автозаказа',

@@ -1,3 +1,4 @@
+import { displayStatus, statusIndex } from '@/modules/crm/order-status';
 import { checkBeforeSubmit } from './check-before-submit';
 import { hasScopes } from '@/modules/api-keys/api-key.scopes';
 import * as funds from '@/modules/suppliers/balance-gate';
@@ -182,8 +183,8 @@ export async function list(q: ListOrdersQuery, auth?: AuthContext) {
     items: await (async () => {
       // Цвет статуса у поставщика - одним запросом на страницу
       const ids = items.filter(o => o.taskStatus === 'NEW' && o.supplier?.trackBalance && o.supplier.paymentMode === 'BALANCE').map(o => o.id);
-      const [colors, waits] = await Promise.all([supplierStatuses.colorsFor(items), funds.waiting(ids)]);
-      return Promise.all(items.map(async o => ({ ...(await present(o, q.includeRaw, false, auth, waits)), supplierStatusColor: colors.get(o.id) ?? null })));
+      const [colors, waits, index] = await Promise.all([supplierStatuses.colorsFor(items), funds.waiting(ids), statusIndex()]);
+      return Promise.all(items.map(async o => ({ ...(await present(o, q.includeRaw, false, auth, waits)), ...displayStatus(o, index), supplierStatusColor: colors.get(o.id) ?? null })));
     })(),
     total,
     page: q.page,
@@ -220,8 +221,22 @@ async function findOrThrow(id: number) {
 
 export async function getById(id: number, includeRaw = false, includeBuyerReport = false, auth?: AuthContext) {
   const order = await findOrThrow(id);
+  const index = await statusIndex();
+  const lastWrite = auth?.type === 'user' ? await prisma.crmOutbox.findFirst({
+    where:{orderId:id,kind:'STATUS:manual'},orderBy:{id:'desc'},select:{data:true,status:true}
+  }) : null;
   return {
     ...(await present(order, includeRaw, includeBuyerReport, auth)),
+    ...displayStatus(order, index),
+    ...(auth?.type === 'user' && {
+      cancellationState: (await prisma.supplierCancellation.findUnique({where:{orderId:id},select:{state:true}}))?.state ?? null,
+      crmWriteState: lastWrite?.status ?? null,
+      pendingCrmStatus: lastWrite?.status === 'PENDING' ? (lastWrite.data as {statusId:number}).statusId : null,
+      ...(auth.role === 'ADMIN' && {
+        crmWriteEnabled: crm.isWritebackEnabled(),
+        crmOptions: [...index.names].map(([id,name]) => ({id,name,refusal:index.refused.has(id)}))
+      })
+    }),
     statusMonitor: await statusMonitorInfo(order),
     supplierStatusColor: (await supplierStatuses.colorsFor([order])).get(order.id) ?? null,
     // Товары у разных поставщиков - из кого выбирать (поставщик и его товары)
@@ -280,7 +295,7 @@ export async function statusMonitorInfo(order: {
 export async function getByCrmId(crmId: string, includeRaw = false, includeBuyerReport = false, auth?: AuthContext) {
   const order = await prisma.order.findUnique({ where: { originalId: crmId }, include });
   if (!order) throw HttpError.notFound('Order not found');
-  return { ...(await present(order, includeRaw, includeBuyerReport, auth)), statusMonitor: await statusMonitorInfo(order) };
+  return { ...(await present(order, includeRaw, includeBuyerReport, auth)), ...displayStatus(order, await statusIndex()), statusMonitor: await statusMonitorInfo(order) };
 }
 
 /** Сводка по очереди - для дашборда и мониторинга */
@@ -886,6 +901,7 @@ export async function update(id: number, dto: UpdateOrderDto, actor?: OrderActor
   }
   const order = await findOrThrow(id);
 
+  if (dto.taskStatus === 'NEW' && order.refusedAt) throw HttpError.conflict('Покупатель отказался. Повтор запрещён.');
   if (dto.taskStatus === 'NEW' && (order.supplierOrderId || order.placedAt) && !dto.force) {
     throw HttpError.conflict(
       `У поставщика уже есть заказ ${order.supplierOrderId ?? '(размещён)'}. Повтор создаст второй заказ. Передайте force=true, если уверены`
@@ -923,7 +939,7 @@ export async function update(id: number, dto: UpdateOrderDto, actor?: OrderActor
     const snapshot = {
       id, taskStatus: order.taskStatus, placedAt: order.placedAt, supplierOrderId: order.supplierOrderId,
       placementUncertain: order.placementUncertain, deliveryNumber: order.deliveryNumber, supplierId: order.supplierId,
-      attempts: order.attempts, retryAt: order.retryAt
+      attempts: order.attempts, retryAt: order.retryAt, refusedAt: order.refusedAt
     };
     if (resumeNew && (order.retryAt || order.placementUncertain)) {
       const { count } = await tx.order.updateMany({
@@ -1052,7 +1068,7 @@ export async function resumeTtnWait(id: number, hours?: number) {
   const now = new Date();
   // Атомарно: только если задание всё ещё в этой ошибке
   const { count } = await prisma.order.updateMany({
-    where: { id, taskStatus: 'FAILED', failReason: 'TTN_TIMEOUT' },
+    where: { id, taskStatus: 'FAILED', failReason: 'TTN_TIMEOUT', refusedAt: null },
     data: {
       taskStatus: 'WAITING_TTN',
       failReason: null,

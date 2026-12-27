@@ -60,13 +60,13 @@ export async function checkBeforeSubmit(id: number, claimToken: string) {
   if (!order?.supplier) throw stale();
   const required = order.supplier.checkCrmBeforeSubmit;
   const where = { ...owner, supplierId: order.supplierId, originalId: order.originalId };
-  const result: Decision = !required ? { kind: 'allow', statusId: 0 }
-    : order.refusedAt ? { kind: 'refused' } : await decision(order.originalId);
+  const result: Decision = order.refusedAt ? { kind: 'refused' }
+    : !required ? { kind: 'allow', statusId: 0 } : await decision(order.originalId);
   const now = new Date();
   const release = { lockedAt: null, lockedBy: null, claimToken: null, basStep: null, basStepAt: null };
   if (result.kind === 'allow') {
     const granted = await prisma.order.updateMany({
-      where: { ...where, supplier: { checkCrmBeforeSubmit: required }, ...(required && { refusedAt: null }) },
+      where: { ...where, supplier: { checkCrmBeforeSubmit: required }, refusedAt: null },
       data: { lockedAt: now, basStepAt: now, basStep: required ? 'Проверено в SalesDrive перед оформлением' : 'Проверка перед оформлением',
         ...(required && { crmStatusId: result.statusId }) }
     });
@@ -76,7 +76,7 @@ export async function checkBeforeSubmit(id: number, claimToken: string) {
 
   // The background monitor may have detected a refusal during the request.
   const refused = result.kind === 'refused';
-  const message = 'Покупатель отказался в CRM. Заказ поставщику не отправлен.';
+  const message = 'Зафиксирован отказ покупателя. Заказ поставщику не отправлен.';
   const canceled = await prisma.order.updateMany({
     where: { ...where, ...(!refused && { refusedAt: { not: null } }) },
     data: { ...release, taskStatus: 'CANCELED', canceledBy: 'REFUSAL', refusalStage: 'BEFORE_SUPPLIER',

@@ -24,8 +24,11 @@ function owner(a?: AuthContext) {
 // Only invoked for a newly recorded refusal, including a concurrent placement that just finished.
 export async function schedule(orderId: number) {
   const o = await prisma.order.findUnique({ where: { id: orderId } });
+  const cfg = await settings.get('refusalMonitoring');
   if (
     !o?.supplierId ||
+    !cfg.enabled || o.createdAt.getTime() < Date.now() - cfg.windowHours * 3600000 ||
+    o.refusalShipment === 'AFTER' || o.shipmentConfirmedAt || o.outcome ||
     !o.supplierOrderId ||
     !o.placedAt ||
     o.supplierCanceledAt ||
@@ -48,7 +51,7 @@ export async function schedule(orderId: number) {
     !statuses.some(s => s.isCancel)
   )
     return false;
-  await prisma.supplierCancellation.createMany({
+  const created = await prisma.supplierCancellation.createMany({
     data: [
       {
         orderId,
@@ -60,7 +63,7 @@ export async function schedule(orderId: number) {
     ],
     skipDuplicates: true
   });
-  return true;
+  return created.count === 1;
 }
 
 function sameOrder(j: SupplierCancellation) {
@@ -72,6 +75,8 @@ function sameOrder(j: SupplierCancellation) {
     taskStatus: { in: [...placed] },
     status: { notIn: [...excluded] },
     refusedAt: { not: null },
+    shipmentConfirmedAt: null, outcome: null,
+    OR: [{refusalShipment:null}, {refusalShipment:{not:'AFTER'}}],
     supplierCanceledAt: null
   };
 }

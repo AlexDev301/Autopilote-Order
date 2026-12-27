@@ -1,3 +1,5 @@
+import { HttpError } from '@/shared/errors/http-error';
+import { manualAction, manualChange } from './manual-actions';
 import { authenticate } from '@/shared/middlewares/authenticate';
 import { validate } from '@/shared/middlewares/validate';
 import { itemIdParamsSchema, type ItemIdParams } from '@/shared/schemas/search.schemas';
@@ -80,6 +82,10 @@ ordersRouter.post(
 ordersRouter.post('/:id/marketplace', work, validate({ params: itemIdParamsSchema, body: marketplaceResultSchema }), c.marketplaceResult);
 
 // Управление из панели
+ordersRouter.post('/:id/manual', panel, validate({params:itemIdParamsSchema,body:manualAction}), async (req,res) => {
+  if (req.auth?.type !== 'user') throw HttpError.forbidden();
+  res.json(await manualChange((req.validated.params as ItemIdParams).id,req.validated.body as z.infer<typeof manualAction>,req.auth));
+});
 ordersRouter.patch('/:id', panel, validate({ params: itemIdParamsSchema, body: updateOrderSchema }), c.update);
 ordersRouter.post('/:id/retry', panel, validate({ params: itemIdParamsSchema, body: retrySchema }), c.retry);
 // ТТН не пришла вовремя - снова ждать её от поставщика (заказ у поставщика уже есть, в очередь оформления не возвращается)

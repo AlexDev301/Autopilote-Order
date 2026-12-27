@@ -120,7 +120,14 @@ export const authApi = {
 };
 
 // ── Задания ────────────────────────────────────────────────────────────────
+export type ManualChange = {updatedAt: string} & (
+  {action:'TASK';taskStatus:'COMPLETED'|'FAILED'|'CANCELED'} |
+  {action:'CRM';crmStatusId:number} |
+  {action:'REFUSAL';shipment:'BEFORE'|'AFTER'|'UNKNOWN';crmStatusId?:number}
+);
+
 export const ordersApi = {
+  manual: (id:number,dto:ManualChange) => http.post<{crmQueued:boolean;cancellationQueued:boolean;stopped:boolean}>(`/orders/${id}/manual`,dto).then(r=>r.data),
   list: (q: OrdersQuery) =>
     http
       .get<Paginated<Order> & { totals?: OrderTotals }>('/orders', {

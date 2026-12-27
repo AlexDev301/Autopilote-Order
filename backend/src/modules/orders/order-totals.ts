@@ -1,3 +1,4 @@
+import { refusalStatusIds } from '@/modules/settings/settings.service';
 import { Prisma } from '@/generated/prisma/client';
 import { blindIndex } from '@/lib/crypto';
 import { normalizePhone } from '@/modules/crm/salesdrive/salesdrive.mapper';
@@ -10,8 +11,13 @@ import type { ListOrdersQuery } from './orders.schema';
 async function filter(q: ListOrdersQuery) {
   const clauses: Prisma.Sql[] = [];
   if (q.taskStatus?.length) {
-    const statuses = q.taskStatus.filter(v => v !== 'WAITING_TOP_UP');
+    const statuses = q.taskStatus.filter(v => v !== 'WAITING_TOP_UP' && v !== 'REFUSED');
     const choices: Prisma.Sql[] = [];
+    if (q.taskStatus.includes('REFUSED')) {
+      const ids = await refusalStatusIds();
+      choices.push(ids.length ? Prisma.sql`(orders.refused_at IS NOT NULL OR orders.crm_status_id IN (${Prisma.join(ids)}))` :
+        Prisma.sql`orders.refused_at IS NOT NULL`);
+    }
     if (statuses.length) {
       choices.push(Prisma.sql`orders.task_status IN (${Prisma.join(statuses.map(v => Prisma.sql`${v}::task_status`))})`);
     }

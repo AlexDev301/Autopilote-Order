@@ -1,3 +1,4 @@
+import { rememberStatusLabels, shippedInCrm } from './order-status';
 import { env } from '@/config/env';
 import { Prisma } from '@/generated/prisma/client';
 import * as stockCheck from '@/modules/product-lookup/stock-check.service';
@@ -132,6 +133,7 @@ export async function runSync(trigger: 'poller' | 'manual' = 'poller'): Promise<
     const maxPages = env.SALESDRIVE_MAX_PAGES_PER_RUN;
     for (let page = 1; page <= maxPages; page++) {
       const res = await sd.listOrders({ page, limit: env.SALESDRIVE_PAGE_LIMIT, filter }, { manual: trigger === 'manual' });
+      if (page === 1) await rememberStatusLabels(res.meta);
       result.pages = page;
       result.fetched += res.data.length;
 
@@ -257,6 +259,7 @@ export async function resyncOne(crmId: string) {
   if (!raw) throw HttpError.notFound(`Заявка #${crmId} не найдена в CRM`);
   const parsed = sdOrderSchema.safeParse(raw);
   if (!parsed.success) throw HttpError.badRequest(`Заявка #${crmId}: неожиданный формат данных CRM (${z_err(parsed.error)})`);
+  await rememberStatusLabels(res.meta);
   return upsertOrder(mapOrder(parsed.data), raw, { force: true });
 }
 
@@ -268,7 +271,7 @@ export async function upsertOrder(
 ): Promise<UpsertResult> {
   const existing = await prisma.order.findUnique({
     where: { originalId: o.crmId },
-    select: { id: true, crmUpdatedAt: true }
+    select: { id: true, crmUpdatedAt: true, shipmentConfirmedAt: true, crmStatusId: true }
   });
 
   // Новая заявка без галочки «Автозамовлення» нам не нужна
@@ -278,6 +281,7 @@ export async function upsertOrder(
     return { outcome: 'unchanged' };
   }
 
+  const shipped = !existing?.shipmentConfirmedAt && (await shippedInCrm(o.crmStatusId) || await shippedInCrm(existing?.crmStatusId));
   const result = await prisma.$transaction(async tx => {
     const [paymentMethod, deliveryMethod] = await Promise.all([
       o.paymentMethodCrmId
@@ -290,6 +294,7 @@ export async function upsertOrder(
 
     const crmData = {
       crmStatusId: o.crmStatusId,
+      ...(shipped && { shipmentConfirmedAt: new Date() }),
       autoOrder: o.autoOrder,
       setupTransportNumber: o.setupTransportNumber,
       // ПДн - шифруем (AES-256-GCM), телефон дополнительно - слепой индекс для поиска

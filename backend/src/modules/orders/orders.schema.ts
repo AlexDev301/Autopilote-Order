@@ -25,7 +25,7 @@ export const listOrdersQuerySchema = z.object({
   taskStatus: z
     .string()
     .transform(v => v.split(',').map(s => s.trim().toUpperCase()))
-    .pipe(z.array(z.enum([...TASK_STATUSES, 'WAITING_TOP_UP'])))
+    .pipe(z.array(z.enum([...TASK_STATUSES, 'WAITING_TOP_UP', 'REFUSED'])))
     .optional(),
   autoOrder: z.stringbool().optional(),
   setupTransportNumber: z.stringbool().optional(),

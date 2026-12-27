@@ -260,6 +260,7 @@ PATCH принимает `name`, `description`, `scopes`, `allowedIps`, `rateLim
 | POST | `/orders/:id/marketplace` | scope:orders:write | **Исполнитель:** результат установки ТТН на маркетплейс |
 | POST | `/orders/:id/template-mismatch` | scope:orders:write + tickets:write | **Исполнитель:** сайт поставщика изменился → тикет |
 | PATCH | `/orders/:id` | user | ручное управление заданием |
+| POST | `/orders/:id/manual` | user / ADMIN | ручной отказ, статус задания или запись статуса в SalesDrive |
 | POST | `/orders/:id/retry` | user | вернуть в очередь |
 | POST | `/orders/:id/crm-resync` | user | загрузить заявку из CRM заново (даже без изменений) → `{ outcome, order }` |
 | POST | `/orders/:id/ttn-wait` | user | ТТН не пришла вовремя - снова ждать её `{ hours? }` |
@@ -273,7 +274,7 @@ PATCH принимает `name`, `description`, `scopes`, `allowedIps`, `rateLim
 
 | Параметр | Пример | |
 |---|---|---|
-| `taskStatus` | `NEW,FAILED` | один или несколько статусов через запятую. В фильтре заданий доступно также значение `WAITING_TOP_UP` (ожидание пополнения) |
+| `taskStatus` | `NEW,FAILED` | один или несколько статусов через запятую. Дополнительно доступны `WAITING_TOP_UP` (ожидание пополнения) и `REFUSED` (отказ покупателя) |
 | `supplierId` | `3` | |
 | `supplierStatusIds` | `4,7` | ID статусов поставщиков |
 | `deliveryMethodIds` | `2,3` | ID способов доставки из `/delivery-methods` |
@@ -504,6 +505,20 @@ PATCH принимает `name`, `description`, `scopes`, `allowedIps`, `rateLim
 | `skipTtnItemIds` | позиции, на которые не ставить ТТН |
 
 Поставщика, ТТН, режим ТТН, ссылку на файл и `skipTtnItemIds` нельзя менять, пока задание у исполнителя (`PROCESSING`, `TTN_RECEIVED`) → `409`.
+
+### POST `/orders/:id/manual` (панель)
+
+Все действия требуют `updatedAt` из последнего чтения карточки в формате ISO UTC. Устаревшее состояние возвращает 409. Доступ по ключу исполнителя закрыт.
+
+| action | Дополнительные поля | Доступ |
+|---|---|---|
+| TASK | `taskStatus` из COMPLETED, FAILED, CANCELED | ADMIN |
+| CRM | `crmStatusId` из справочника SalesDrive | ADMIN |
+| REFUSAL | `shipment` из BEFORE, AFTER, UNKNOWN. Дополнительно `crmStatusId` с ролью отказа | пользователь панели, при записи в CRM только ADMIN |
+
+В ответе `crmQueued`, `cancellationQueued`, `stopped`. Запись статуса CRM проходит через очередь с проверкой исходного значения и повторным чтением. Запрос отмены может появиться позже, когда отказ подтвердит SalesDrive. Изменение статуса задания не подменяет основной статус CRM.
+
+В ответе списка и карточки доступны `crmStatusName`, `crmRefusal`, `refusalShipment` и `refusalManualBy`. Поле `refusalStage` описывает прежний этап оформления у поставщика. Момент передачи перевозчику учитывается отдельно. В карточке для панели доступны `crmWriteState`, `pendingCrmStatus` и `cancellationState`. См. REFUSALS-RU.md.
 
 ### POST `/orders/:id/retry` (панель)
 

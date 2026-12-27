@@ -128,10 +128,19 @@ async function sendOne(id: number, manual = false): Promise<'sent' | 'deferred' 
   try {
     // A late placement or TTN must not replace a refusal while the runner verifies it.
     const data = { ...(row.data as Record<string, unknown>) };
-    if (row.orderId && data.statusId !== undefined && await prisma.supplierCancellation.count({ where: {
-      orderId: row.orderId, state: { in: ['PENDING', 'CLAIMED', 'AUTHORIZED', 'DONE'] }
-    } })) delete data.statusId;
-    if (Object.keys(data).length) await sd.updateOrder(row.crmId, data, { manual });
+    if (row.kind === 'STATUS:manual') {
+      const { sendManualStatus } = await import('./manual-status');
+      await sendManualStatus(row.orderId,row.crmId,data);
+    } else {
+      if (row.orderId && data.statusId !== undefined) {
+        const order = await prisma.order.findUnique({where:{id:row.orderId}, select:{
+          refusedAt:true,crmStatusId:true,cancellation:{select:{state:true}}
+        }});
+        if (order?.refusedAt || (order?.crmStatusId && (await settings.refusalStatusIds()).includes(order.crmStatusId)) ||
+          (order?.cancellation && ['PENDING','CLAIMED','AUTHORIZED','DONE'].includes(order.cancellation.state))) delete data.statusId;
+      }
+      if (Object.keys(data).length) await sd.updateOrder(row.crmId, data, { manual });
+    }
     await prisma.crmOutbox.update({
       where: { id: row.id },
       data: { status: 'SENT', sentAt: new Date(), attempts: row.attempts + 1, lastError: null }

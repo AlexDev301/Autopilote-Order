@@ -1,3 +1,4 @@
+import { rememberStatusLabels, shipmentAtRefusal, shippedInCrm } from './order-status';
 import { schedule } from '@/modules/orders/cancellation.service';
 import { env } from '@/config/env';
 import type { RefusalStage, TaskStatus } from '@/generated/prisma/enums';
@@ -7,7 +8,7 @@ import * as tickets from '@/modules/tickets/tickets.service';
 import { PROVIDER } from './crm-sync.service';
 import * as sd from './salesdrive/salesdrive.client';
 import { CrmRateLimitError } from './salesdrive/salesdrive.rate-limiter';
-import { toCrmTime } from './salesdrive/salesdrive.time';
+import { fromCrmTime, toCrmTime } from './salesdrive/salesdrive.time';
 
 // Мониторинг отказов покупателя.
 // Отказ = статус заявки из списка «статусы отказа» (настройки) или заполненная причина отказа.
@@ -69,6 +70,8 @@ export async function handleRefusal(
       taskStatus: true,
       placedAt: true,
       deliveryNumber: true,
+      shipmentConfirmedAt: true, supplierStatusAt: true, supplierStatusCode: true, supplierStatus: true,
+      outcome: true, outcomeAt: true, placementUncertain: true, refusalStage: true, crmStatusId: true,
       supplierOrderId: true,
       refusedAt: true,
       createdAt: true,
@@ -80,10 +83,13 @@ export async function handleRefusal(
   if (order.createdAt.getTime() < Date.now() - cfg.windowHours * 3_600_000) return null;
 
   let stage = stageOf(order);
+  const refusedAt = new Date();
+  const shipped = await shippedInCrm(info.crmStatusId) || await shippedInCrm(order.crmStatusId);
   const { count } = await prisma.order.updateMany({
     where: { id: order.id, refusedAt: null },
     data: {
-      refusedAt: new Date(),
+      refusedAt,
+      refusalShipment: shipped ? 'AFTER' : shipmentAtRefusal(order, stage, refusedAt),
       refusalStage: stage,
       rejectionReasonId: info.rejectionReasonId ?? undefined,
       crmStatusId: info.crmStatusId ?? undefined
@@ -117,7 +123,8 @@ export async function handleRefusal(
     }
   }
 
-  const queued = stage !== 'BEFORE_SUPPLIER' && await schedule(orderId).catch(() => false);
+  const afterShipment = shipped || shipmentAtRefusal(order,stage,refusedAt) === 'AFTER';
+  const queued = !afterShipment && stage !== 'BEFORE_SUPPLIER' && await schedule(orderId).catch(() => false);
   const supplier = order.supplier?.name ?? 'поставщика';
   const todo: Record<RefusalStage, string> = {
     BEFORE_SUPPLIER: cancel
@@ -137,7 +144,7 @@ export async function handleRefusal(
   await tickets.raise({
     title: `Отказ покупателя: CRM #${order.originalId} - ${ownStock ? 'отправка с нашего склада' : STAGE_LABEL[stage]}`,
     message: [
-      ownStock ? ownStockTodo : queued
+      afterShipment ? 'Посылка отправлена. Проверьте возврат и расчёты с поставщиком.' : ownStock ? ownStockTodo : queued
         ? 'Запрошена автоматическая отмена. Дождитесь подтверждения, ТТН проверьте отдельно.'
         : todo[stage],
       info.crmStatusId ? `Статус в CRM: ${info.crmStatusId}` : '',
@@ -156,7 +163,10 @@ export async function handleRefusal(
 /** Проверка из обычной синхронизации заданий */
 export async function checkFromSync(orderId: number, crmStatusId: number | null, rejectionReasonId: number | null) {
   if (await isRefusal(crmStatusId, rejectionReasonId)) {
-    return handleRefusal(orderId, { crmStatusId, rejectionReasonId, source: 'sync' });
+    const handled = await handleRefusal(orderId, { crmStatusId, rejectionReasonId, source: 'sync' });
+    // Ручной отказ мог быть зарегистрирован чуть раньше статуса в CRM.
+    if (!handled && await prisma.order.count({where:{id:orderId,refusalManualBy:{not:null},cancellation:null}})) await schedule(orderId);
+    return handled;
   }
   return null;
 }
@@ -191,17 +201,33 @@ export async function runMonitor(opts: { manual?: boolean } = {}) {
         limit: env.SALESDRIVE_PAGE_LIMIT,
         filter: { statusId: statusIds, updateAt: { from: toCrmTime(from, env.SALESDRIVE_TIMEZONE) } }
       }, opts);
-      const rows = res.data as Array<{ id?: unknown; statusId?: unknown; rejectionReasonId?: unknown }>;
+      if (page === 1) await rememberStatusLabels(res.meta);
+      const rows = res.data as Array<{ id?: unknown; statusId?: unknown; rejectionReasonId?: unknown; updateAt?: unknown }>;
       const ids = rows.map(r => String(r.id)).filter(Boolean);
       result.checked += ids.length;
       const ours = await prisma.order.findMany({
-        where: { originalId: { in: ids }, refusedAt: null },
-        select: { id: true, originalId: true }
+        where: { originalId: { in: ids } },
+        select: { id: true, originalId: true, updatedAt:true, createdAt:true, crmUpdatedAt:true,
+          refusedAt:true, refusalManualBy:true, crmStatusId:true }
       });
       for (const o of ours) {
         const raw = rows.find(r => String(r.id) === o.originalId);
+        const crmStatusId = Number(raw?.statusId);
+        const observed = fromCrmTime(raw?.updateAt, env.SALESDRIVE_TIMEZONE);
+        if (!statusIds.includes(crmStatusId) || (observed && o.crmUpdatedAt && observed < o.crmUpdatedAt)) continue;
+        // Даже за пределами окна автоотмены показываем статус из CRM. Для старых
+        // заявок не открываем тикеты и не запускаем действия у поставщика.
+        if (o.refusedAt || o.createdAt.getTime() < Date.now() - cfg.windowHours * 3600000) {
+          if (o.crmStatusId !== crmStatusId) {
+            const seen = await prisma.order.updateMany({
+              where:{id:o.id,updatedAt:o.updatedAt}, data:{crmStatusId}
+            });
+            if (seen.count && o.refusedAt && o.refusalManualBy) await schedule(o.id);
+          }
+          continue;
+        }
         const handled = await handleRefusal(o.id, {
-          crmStatusId: raw?.statusId ? Number(raw.statusId) : null,
+          crmStatusId,
           rejectionReasonId: raw?.rejectionReasonId ? Number(raw.rejectionReasonId) : null,
           source: 'monitor'
         });

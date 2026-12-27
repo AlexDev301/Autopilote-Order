@@ -1,3 +1,4 @@
+import { supplierSent } from '@/modules/crm/order-status';
 import crypto from 'node:crypto';
 import { normalizeTtn } from './ttn-format';
 import { Prisma } from '@/generated/prisma/client';
@@ -212,6 +213,7 @@ async function applyStatus(order: CheckedOrder, raw: string, hints?: supplierSta
       supplierStatus: row.name,
       supplierStatusCode: row.key,
       ...(changed && { supplierStatusAt: now }),
+      ...(changed && supplierSent(row.key) && { shipmentConfirmedAt: now }),
       // Отмена и конечный статус - дальше не проверяем
       ...((row.isCancel || row.isFinal) && { statusMonitorDone: true }),
       ...(row.isCancel && changed && { supplierCanceledAt: now })

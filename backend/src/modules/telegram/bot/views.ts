@@ -540,6 +540,7 @@ export async function monitoringView(user: BotUser): Promise<View> {
 
 const ROLE_SHORT: Record<settingsSvc.CrmStatusRole, string> = {
   REFUSAL: '🛑 отказ',
+  SHIPPED: '📦 отправлено',
   ON_PLACED: '✅ размещён',
   ON_TTN: '🏷 ТТН',
   ON_FAILED: '❌ ошибка',

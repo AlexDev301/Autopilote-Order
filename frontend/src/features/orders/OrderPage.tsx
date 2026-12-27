@@ -39,6 +39,7 @@ import { useQuery } from '@tanstack/react-query';
 import { modals } from '@mantine/modals';
 import { Link, useParams } from 'react-router';
 
+import { CrmLabel, RefusalBadge, ManualMenu, OrderStatusNotice } from './OrderStatus';
 import { qk } from '@/api/query-keys';
 import { blackboxApi, ordersApi, productLookupApi } from '@/api/services';
 import type { Order } from '@/api/types';
@@ -126,24 +127,26 @@ function OrderView({ order }: { order: Order }) {
         <div>
           <Group gap="sm">
             <Title order={1}>Заявка #{order.originalId}</Title>
-            {order.balanceWait ? (
+            <RefusalBadge order={order} />
+            {(order.refusedAt || order.crmRefusal) ? <Badge color="gray">Задание · {status.label}</Badge> : order.balanceWait ? (
               <Badge color="orange" size="lg">{order.balanceWait}</Badge>
             ) : <EnumBadge value={order.taskStatus} map={TASK_STATUS} size="lg" />}
             {order.buyerRisk && order.buyerRisk !== 'SKIPPED' && (
               <EnumBadge value={order.buyerRisk} map={BUYER_RISK} size="lg" />
             )}
           </Group>
+          <Group mt={5} gap="xs"><Text c="dimmed" size="sm">SalesDrive</Text><CrmLabel order={order} /></Group>
           <Text c="dimmed" size="sm" mt={4}>
-            {order.balanceWait ? 'Задание в очереди, попытки не расходуются' : status.hint} · обновлено {formatRelative(order.updatedAt)}
+            {order.refusedAt || order.crmRefusal ? 'Отказ покупателя' : order.balanceWait ? 'Задание в очереди, попытки не расходуются' : status.hint} · обновлено {formatRelative(order.updatedAt)}
           </Text>
         </div>
         <Group gap="xs">
-          {order.taskStatus === 'FAILED' && order.failReason === 'TTN_TIMEOUT' && (
+          {!order.refusedAt && !order.crmRefusal && order.taskStatus === 'FAILED' && order.failReason === 'TTN_TIMEOUT' && (
             <Button leftSection={<IconHourglass size={16} />} onClick={() => orderModals.ttnWait(order)}>
               Снова ждать ТТН
             </Button>
           )}
-          {order.taskStatus === 'NEW' && !order.placementUncertain && order.retryAt && new Date(order.retryAt) > new Date() && (
+          {!order.refusedAt && !order.crmRefusal && order.taskStatus === 'NEW' && !order.placementUncertain && order.retryAt && new Date(order.retryAt) > new Date() && (
             <Button
               leftSection={<IconRotateClockwise size={16} />}
               loading={retryNow.isPending}
@@ -152,7 +155,7 @@ function OrderView({ order }: { order: Order }) {
               Повторить сейчас
             </Button>
           )}
-          {(RETRYABLE.has(order.taskStatus) || (order.taskStatus === 'NEW' && order.placementUncertain)) && (
+          {!order.refusedAt && !order.crmRefusal && (RETRYABLE.has(order.taskStatus) || (order.taskStatus === 'NEW' && order.placementUncertain)) && (
             <Button leftSection={<IconRotateClockwise size={16} />} onClick={() => orderModals.retry(order)}>
               Повторить
             </Button>
@@ -183,6 +186,7 @@ function OrderView({ order }: { order: Order }) {
               </Button>
             </Menu.Target>
             <Menu.Dropdown>
+              <ManualMenu order={order} />
               {LOCKED.has(order.taskStatus) && (
                 <Menu.Label>Исполнитель работает с заданием - правка недоступна</Menu.Label>
               )}
@@ -308,6 +312,7 @@ function OrderView({ order }: { order: Order }) {
         </Group>
       </Group>
 
+      <OrderStatusNotice order={order} />
       <StockDecision order={order} />
       <CallBlock order={order} />
       <BasProgress order={order} />
@@ -581,8 +586,10 @@ function OrderView({ order }: { order: Order }) {
               <InfoGrid
                 cols={1}
                 items={[
-                  { label: 'Статус в колонке CRM', value: orDash(order.crmTaskStatus) },
-                  { label: 'ID статуса заявки', value: orDash(order.crmStatusId) },
+                  { label: 'Статус заявки SalesDrive', value: <CrmLabel order={order} /> },
+                  { label: 'Код автозаказа', value: orDash(order.crmTaskStatus) },
+                  { label: 'Последняя ручная правка задания', hidden: !order.manualTaskChange,
+                    value: order.manualTaskChange ? `${TASK_STATUS[order.manualTaskChange.from].label} → ${TASK_STATUS[order.manualTaskChange.to].label}, пользователь #${order.manualTaskChange.userId}, ${formatDateTime(order.manualTaskChange.at)}` : '-' },
                   { label: 'Автозаказ', value: order.autoOrder ? 'включён' : 'выключен' },
                   { label: 'Авто ТТН', value: order.setupTransportNumber ? 'да' : 'нет' },
                   {

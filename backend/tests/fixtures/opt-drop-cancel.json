@@ -1,0 +1,155 @@
+{
+  "kind": "CANCEL",
+  "appliesTo": "ALWAYS",
+  "name": "Opt-Drop · Отмена заказа",
+  "commentTemplate": null,
+  "searchStartUrl": null,
+  "searchUrlTemplate": null,
+  "searchQueryTemplate": null,
+  "forms": [
+    {
+      "name": "Вход",
+      "pageType": "LOGIN",
+      "condition": "ALWAYS",
+      "steps": [
+        {
+          "name": "Логин",
+          "action": "FILL",
+          "selectorType": "CSS",
+          "selector": ".od-login__card #email",
+          "valueSource": "credentials.login",
+          "options": {},
+          "condition": "ALWAYS",
+          "required": true,
+          "waitAfterMs": 0,
+          "timeoutMs": 20000
+        },
+        {
+          "name": "Пароль",
+          "action": "FILL",
+          "selectorType": "CSS",
+          "selector": ".od-login__card #password",
+          "valueSource": "credentials.password",
+          "options": {},
+          "condition": "ALWAYS",
+          "required": true,
+          "waitAfterMs": 0,
+          "timeoutMs": 20000
+        },
+        {
+          "name": "Войти",
+          "action": "CLICK",
+          "selectorType": "CSS",
+          "selector": ".od-login__card button[type=submit]",
+          "options": {
+            "expect": {
+              "op": "eq",
+              "type": "EXISTS",
+              "waitMs": 30000,
+              "selector": ".navbar-content-container .navbar-actions button.basket-chip",
+              "selectorType": "CSS"
+            }
+          },
+          "condition": "ALWAYS",
+          "required": true,
+          "waitAfterMs": 0,
+          "timeoutMs": 20000,
+          "description": "Одна попытка входа. После авторизации ждём появления корзины в шапке кабинета.",
+          "screenshot": "NONE"
+        }
+      ]
+    },
+    {
+      "name": "Отмена заказа Opt-Drop",
+      "pageType": "OTHER",
+      "urlPattern": "https://account.opt-drop.com/orders?search={{order.supplierOrderId}}",
+      "condition": "ALWAYS",
+      "description": "Разрешённые статусы задаются в «Статусы поставщика». Для «Скасований» отметьте «Отмена». Кнопки нажимаются однократно.",
+      "steps": [
+        {
+          "name": "Сверить точный номер заказа Opt-Drop",
+          "action": "READ",
+          "selectorType": "XPATH",
+          "selector": "//div[contains(concat(' ', normalize-space(@class), ' '), ' v-table__wrapper ')]/table/tbody/tr[td[contains(concat(' ', normalize-space(@class), ' '), ' cell-id ')]//span[normalize-space(.)='{{order.supplierOrderId}}']]/td[contains(concat(' ', normalize-space(@class), ' '), ' cell-id ')]//span[normalize-space(.)='{{order.supplierOrderId}}']",
+          "options": {},
+          "condition": "ALWAYS",
+          "required": true,
+          "waitBeforeMs": 0,
+          "waitAfterMs": 0,
+          "timeoutMs": 30000,
+          "attempts": 1,
+          "fieldKey": "supplierOrderId"
+        },
+        {
+          "name": "Прочитать статус до отмены",
+          "action": "READ",
+          "selectorType": "XPATH",
+          "selector": "//div[contains(concat(' ', normalize-space(@class), ' '), ' v-table__wrapper ')]/table/tbody/tr[td[contains(concat(' ', normalize-space(@class), ' '), ' cell-id ')]//span[normalize-space(.)='{{order.supplierOrderId}}']]/td[contains(concat(' ', normalize-space(@class), ' '), ' cell-status ')][normalize-space(.)=normalize-space(.//span[contains(concat(' ', normalize-space(@class), ' '), ' color-pill__text ')])]//span[contains(concat(' ', normalize-space(@class), ' '), ' color-pill__text ')]",
+          "options": {},
+          "condition": "ALWAYS",
+          "required": true,
+          "waitBeforeMs": 0,
+          "waitAfterMs": 0,
+          "timeoutMs": 15000,
+          "attempts": 1,
+          "fieldKey": "supplierStatus"
+        },
+        {
+          "name": "Открыть окно отмены в строке заказа",
+          "action": "CLICK",
+          "selectorType": "XPATH",
+          "selector": "//div[contains(concat(' ', normalize-space(@class), ' '), ' v-table__wrapper ')]/table/tbody/tr[td[contains(concat(' ', normalize-space(@class), ' '), ' cell-id ')]//span[normalize-space(.)='{{order.supplierOrderId}}']]/td[contains(concat(' ', normalize-space(@class), ' '), ' cell-actions ')]//button[@type='button' and contains(concat(' ', normalize-space(@class), ' '), ' text-error ') and not(@disabled) and .//i[contains(concat(' ', normalize-space(@class), ' '), ' ri-close-circle-line ')]]",
+          "options": {},
+          "condition": "ALWAYS",
+          "required": true,
+          "waitBeforeMs": 400,
+          "waitAfterMs": 350,
+          "timeoutMs": 10000,
+          "attempts": 1
+        },
+        {
+          "name": "Нажать «Так» в окне «Скасувати замовлення»",
+          "action": "CLICK",
+          "selectorType": "CSS",
+          "selector": ".v-overlay__content.popup__position:visible > .v-card:visible > .v-container:visible:has(> div:visible:text-is(\"Скасувати замовлення\")):has(> div:visible:text-is(\"Ви дійсно хочете скасувати замовлення?\")) button.bg-warning[type=\"button\"]:visible:enabled:has(> .v-btn__content:text-is(\"Так\"))",
+          "options": {},
+          "condition": "ALWAYS",
+          "required": true,
+          "waitBeforeMs": 250,
+          "waitAfterMs": 0,
+          "timeoutMs": 10000,
+          "attempts": 1
+        },
+        {
+          "name": "Проверить изменение статуса этого заказа",
+          "action": "READ",
+          "selectorType": "XPATH",
+          "selector": "//div[contains(concat(' ', normalize-space(@class), ' '), ' v-table__wrapper ')]/table/tbody/tr[td[contains(concat(' ', normalize-space(@class), ' '), ' cell-id ')]//span[normalize-space(.)='{{order.supplierOrderId}}']]/td[contains(concat(' ', normalize-space(@class), ' '), ' cell-status ')][normalize-space(.)=normalize-space(.//span[contains(concat(' ', normalize-space(@class), ' '), ' color-pill__text ')])]//span[contains(concat(' ', normalize-space(@class), ' '), ' color-pill__text ')]",
+          "options": {},
+          "condition": "ALWAYS",
+          "required": true,
+          "waitBeforeMs": 1500,
+          "waitAfterMs": 0,
+          "timeoutMs": 30000,
+          "attempts": 1,
+          "fieldKey": "supplierStatus"
+        }
+      ]
+    }
+  ],
+  "popups": [
+    {
+      "name": "Попап подключения Telegram аккаунта",
+      "selectorType": "CSS",
+      "selector": ".v-overlay__content #telegram-widget-container",
+      "closeSelector": ".v-overlay__content:visible:has(#telegram-widget-container) button.v-btn:visible",
+      "closeKey": "Escape",
+      "pageTypes": [
+        "OTHER"
+      ],
+      "waitAfterMs": 1500,
+      "description": "Закрыть только окно подключения Telegram, если оно появится в списке заказов.",
+      "appearTimeoutMs": 5000
+    }
+  ]
+}

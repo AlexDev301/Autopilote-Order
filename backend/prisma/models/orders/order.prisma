@@ -24,6 +24,10 @@ model Order {
   // Отказ покупателя (мониторинг отказов)
   refusedAt     DateTime?     @map("refused_at")
   refusalStage  RefusalStage? @map("refusal_stage")
+  shipmentConfirmedAt DateTime? @map("shipment_confirmed_at")
+  refusalShipment String? @map("refusal_shipment")
+  refusalManualBy Int? @map("refusal_manual_by")
+  manualTaskChange Json? @map("manual_task_change")
   rejectionReasonId Int?      @map("rejection_reason_id")
   // Кто взял задание в работу (prefix API-ключа BAS) и когда
   lockedBy   String?    @map("locked_by")

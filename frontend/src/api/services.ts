@@ -126,7 +126,6 @@ export const ordersApi = {
       .get<Paginated<Order> & { totals?: OrderTotals }>('/orders', {
         params: cleanParams({
           ...q,
-          includeTotals: true,
           supplierStatusIds: q.supplierStatusIds?.join(','),
           deliveryMethodIds: q.deliveryMethodIds?.join(','),
           paymentMethodIds: q.paymentMethodIds?.join(','),

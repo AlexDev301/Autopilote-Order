@@ -29,8 +29,9 @@ import { useState } from 'react';
 import { useNavigate } from 'react-router';
 
 import { qk } from '@/api/query-keys';
-import { dictionariesApi, ordersApi, suppliersApi } from '@/api/services';
-import { type DictionaryItem, type Order, type OrdersQuery, TASK_STATUSES, type TaskStatus } from '@/api/types';
+import { dictionariesApi, ordersApi, settingsApi, suppliersApi } from '@/api/services';
+import { type DictionaryItem, type Order, type OrdersQuery, TASK_STATUSES } from '@/api/types';
+import { useCurrentUser } from '@/features/auth/auth-context';
 import { SupplierStatusBadge } from '@/features/suppliers/supplier-status';
 import { EnumBadge, PageHeader, QueryError } from '@/components/ui';
 import { dayjs, formatDateTime, formatMoney, orDash } from '@/lib/format';
@@ -52,28 +53,35 @@ const methodOptions = (items: DictionaryItem[] = []) =>
     label: item.name + (item.isActive ? '' : ' (архив)')
   }));
 
-type Param =
-  | 'deliveryMethodIds'
-  | 'paymentMethodIds'
-  | 'supplierStatusIds'
-  | 'taskStatus'
-  | 'supplierId'
-  | 'search'
-  | 'autoOrder'
-  | 'from'
-  | 'to'
-  | 'page'
-  | 'limit';
-
-const statusOptions = TASK_STATUSES.map(s => ({ value: s, label: TASK_STATUS[s].label }));
+const fields = [
+  'deliveryMethodIds',
+  'paymentMethodIds',
+  'supplierStatusIds',
+  'taskStatus',
+  'supplierId',
+  'search',
+  'autoOrder',
+  'from',
+  'to',
+  'page',
+  'limit'
+] as const;
+const statusOptions = [
+  ...TASK_STATUSES.map(s => ({ value: s, label: TASK_STATUS[s].label })),
+  { value: 'WAITING_TOP_UP', label: 'Ожидание пополнения' }
+];
 
 export default function OrdersPage() {
   const navigate = useNavigate();
-  const url = useUrlParams<Param>();
+  const user = useCurrentUser();
+  const url = useUrlParams(`autoorder.orders.filters.v1.${user.id}`, fields);
+  const settings = useQuery({ queryKey: qk.settings.all, queryFn: settingsApi.get });
+  const showTotals = settings.data?.orderView?.showTotals === true;
   const suppliers = useSupplierOptions();
 
   const query: OrdersQuery = {
-    taskStatus: (url.get('taskStatus')?.split(',').filter(Boolean) as TaskStatus[] | undefined) ?? undefined,
+    includeTotals: showTotals,
+    taskStatus: url.get('taskStatus')?.split(',').filter(Boolean) as OrdersQuery['taskStatus'],
     supplierId: url.getNumber('supplierId'),
     supplierStatusIds: numberList(url.get('supplierStatusIds')),
     deliveryMethodIds: numberList(url.get('deliveryMethodIds')),
@@ -120,6 +128,7 @@ export default function OrdersPage() {
   const orders = useQuery({
     queryKey: qk.orders.list(query),
     queryFn: () => ordersApi.list(query),
+    enabled: !settings.isPending,
     // Пока грузится следующая страница - показываем текущую, без «мигания» пустой таблицы
     placeholderData: keepPreviousData,
     refetchInterval: 30_000
@@ -130,6 +139,7 @@ export default function OrdersPage() {
   const pushSearch = useDebouncedCallback((v: string) => url.set({ search: v.trim() }), 400);
 
   const hasFilters = Boolean(
+    search.trim() ||
     query.deliveryMethodIds?.length ||
     query.paymentMethodIds?.length ||
     query.taskStatus?.length ||
@@ -162,9 +172,11 @@ export default function OrdersPage() {
       label="Статус"
       placeholder={query.taskStatus?.length ? undefined : 'Все'}
       data={statusOptions}
+      searchable
+      styles={{ inputField: { minWidth: 14 }, pill: { flex: '0 0 auto' } }}
       value={query.taskStatus ?? []}
       onChange={v => url.set({ taskStatus: v.join(',') })}
-      clearable
+      clearable={(query.taskStatus?.length ?? 0) > 1}
       w="100%"
     />
   );
@@ -183,6 +195,7 @@ export default function OrdersPage() {
   const supplierStatusFilter = (
     <MultiSelect
       label="Статус у поставщика"
+      styles={{ inputField: { minWidth: 14 }, pill: { flex: '0 0 auto' } }}
       placeholder={query.supplierStatusIds?.length ? undefined : 'Все'}
       data={(statuses.data ?? []).map(s => ({
         value: String(s.id),
@@ -256,13 +269,16 @@ export default function OrdersPage() {
             placeholder="CRM, телефон, ТТН"
             leftSection={<IconSearch size={16} />}
             value={search}
+            onBlur={() => pushSearch.flush()}
             onChange={e => {
               setSearch(e.currentTarget.value);
               pushSearch(e.currentTarget.value);
             }}
             style={{ flex: '1.35 1 0', minWidth: 0 }}
           />
-          {width >= 445 && <div style={{ flex: '1 1 0', minWidth: 0 }}>{statusFilter}</div>}
+          {width >= 445 && (
+            <div style={{ flex: query.taskStatus?.length ? '0 0 238px' : '1 1 0', minWidth: 0 }}>{statusFilter}</div>
+          )}
           {width >= 620 && <div style={{ flex: '1 1 0', minWidth: 0 }}>{supplierFilter}</div>}
           {width >= 825 && <div style={{ flex: '1.3 1 0', minWidth: 0 }}>{supplierStatusFilter}</div>}
           {width >= 1040 && <div style={{ width: 222 }}>{dateFilter}</div>}
@@ -282,9 +298,29 @@ export default function OrdersPage() {
               </Indicator>
             </div>
           </Tooltip>
-          {hasFilters && (
+          {width >= 1010 ? (
+            <Button
+              variant="light"
+              color="gray"
+              size="sm"
+              px="xs"
+              disabled={!hasFilters}
+              aria-label="Сбросить фильтры"
+              leftSection={<IconFilterOff size={16} />}
+              onClick={resetFilters}
+            >
+              Сбросить
+            </Button>
+          ) : (
             <Tooltip label="Сбросить фильтры">
-              <ActionIcon variant="light" color="gray" size={36} onClick={resetFilters} aria-label="Сбросить фильтры">
+              <ActionIcon
+                variant="light"
+                color="gray"
+                size={36}
+                disabled={!hasFilters}
+                onClick={resetFilters}
+                aria-label="Сбросить фильтры"
+              >
                 <IconFilterOff size={18} />
               </ActionIcon>
             </Tooltip>
@@ -338,7 +374,7 @@ export default function OrdersPage() {
         <QueryError error={orders.error} onRetry={() => void orders.refetch()} />
       ) : (
         <Card p={0}>
-          {(orders.isPending || orders.isPlaceholderData || orders.data?.totals) && (
+          {showTotals && (orders.isPending || orders.isPlaceholderData || orders.data?.totals) && (
             <OrderTotals
               data={orders.isPlaceholderData ? undefined : orders.data?.totals}
               count={orders.isPlaceholderData ? undefined : orders.data?.total}

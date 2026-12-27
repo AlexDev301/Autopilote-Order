@@ -12,6 +12,7 @@ import { NP_PDF_CODE } from '@/modules/orders/ttn-pdf.service';
 import { isConfigured as blackboxConfigured } from '@/modules/blackbox/blackbox.client';
 
 const patchSchema = z.object({
+  orderView: settings.orderViewSchema.partial().optional(),
   refusalMonitoring: settings.refusalMonitoringSchema.partial().optional(),
   blackbox: settings.blackboxSchema.partial().optional(),
   methodGroups: settings.methodGroupsSchema.partial().optional(),
@@ -70,6 +71,7 @@ settingsRouter.patch('/', authenticate({ allow: ['user'], roles: ['ADMIN'] }), v
   if (body.crmStatuses) await settings.update('crmStatuses', body.crmStatuses, userId);
   if (body.refusalMonitoring) await settings.update('refusalMonitoring', body.refusalMonitoring, userId);
   if (body.crmTaskStatusValues) await settings.update('crmTaskStatusValues', body.crmTaskStatusValues, userId);
+  if (body.orderView) await settings.update('orderView', body.orderView, userId);
   if (body.methodGroups) await settings.update('methodGroups', body.methodGroups, userId);
   if (body.screenshotRotation) await settings.update('screenshotRotation', body.screenshotRotation, userId);
   if (body.blackbox) {

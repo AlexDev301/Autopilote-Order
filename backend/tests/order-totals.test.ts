@@ -32,6 +32,31 @@ describe.skipIf(!HAS_TEST_DB)('Итоги заданий', () => {
     await prisma.supplier.create({ data: { name: 'Opt', paymentMode: 'BALANCE' } });
   });
   afterAll(() => prisma.$disconnect());
+  it('ожидание пополнения совпадает с меткой в карточке и работает с другими фильтрами', async () => {
+    const id = 1;
+    await prisma.supplier.update({ where: { id }, data: { trackBalance: true, balance: 80, balanceAt: new Date() } });
+    const low = await add(['45']);
+    await add(['40']);
+    await add([null]);
+    await add(['50'], { autoOrder: false });
+    await add(['60'], { retryAt: new Date(Date.now() + 300_000) });
+    const failed = await add(['70'], { taskStatus: 'FAILED' });
+    await prisma.orderItem.updateMany({ data: { purchaseCheckedAt: new Date() } });
+    const q = { taskStatus: 'WAITING_TOP_UP' };
+    const filtered = await read(q);
+    expect(filtered.items).toMatchObject([{ id: low.id, taskStatus: 'NEW', balanceWait: 'Ожидание пополнения' }]);
+    expect(filtered.total).toBe(1);
+    expect(Number(filtered.totals?.payable)).toBe(90);
+    expect((await read({ ...q, includeTotals: 'false' })).items.map(o => o.id)).toEqual([low.id]);
+    expect((await read({ ...q, supplierId: '2' })).total).toBe(0);
+    expect((await read({ taskStatus: 'FAILED,WAITING_TOP_UP' })).items.map(o => o.id)).toEqual([failed.id, low.id]);
+    expect((await read({ taskStatus: 'NEW,WAITING_TOP_UP' })).total).toBe(5);
+    await prisma.supplier.update({ where: { id }, data: { balanceAt: null } });
+    expect((await read(q)).total).toBe(0);
+    await prisma.supplier.update({ where: { id }, data: { balance: 90, balanceAt: new Date() } });
+    expect((await read(q)).total).toBe(0);
+  });
+
   it('фильтры объединяются, итоги не зависят от страницы и количества позиций', async () => {
     for (const id of [1, 2, 3]) {
       await prisma.paymentMethod.create({ data: { name: 'Pay', crmId: 10 + id } });

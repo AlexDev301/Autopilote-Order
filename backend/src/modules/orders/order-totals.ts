@@ -1,15 +1,32 @@
 import { Prisma } from '@/generated/prisma/client';
 import { blindIndex } from '@/lib/crypto';
 import { normalizePhone } from '@/modules/crm/salesdrive/salesdrive.mapper';
-import { REQUIRES_BALANCE } from '@/modules/suppliers/balance-gate';
+import { isActive as buyerCheckActive } from '@/modules/blackbox/buyer-check.service';
+import { BUSY, COST, FRESH, QUEUED, REQUIRES_BALANCE, TRACKED } from '@/modules/suppliers/balance-gate';
 import type { ListOrdersQuery } from './orders.schema';
 
 // Общий предикат для номеров страницы и итогов. Ни фильтры, ни искомый текст
 // не интерполируются в SQL как фрагменты запроса.
-function filter(q: ListOrdersQuery) {
+async function filter(q: ListOrdersQuery) {
   const clauses: Prisma.Sql[] = [];
-  if (q.taskStatus?.length)
-    clauses.push(Prisma.sql`orders.task_status IN (${Prisma.join(q.taskStatus.map(v => Prisma.sql`${v}::task_status`))})`);
+  if (q.taskStatus?.length) {
+    const statuses = q.taskStatus.filter(v => v !== 'WAITING_TOP_UP');
+    const choices: Prisma.Sql[] = [];
+    if (statuses.length) {
+      choices.push(Prisma.sql`orders.task_status IN (${Prisma.join(statuses.map(v => Prisma.sql`${v}::task_status`))})`);
+    }
+    // «Ожидание пополнения» - уточнение NEW из waitInfo. Исключаем ожидание
+    // цены, проверки покупателя, свежего баланса и расчёта по другой заявке.
+    if (q.taskStatus.includes('WAITING_TOP_UP') && !statuses.includes('NEW')) {
+      const checked = (await buyerCheckActive()) ? Prisma.sql`AND orders.buyer_checked_at IS NOT NULL` : Prisma.empty;
+      choices.push(Prisma.sql`EXISTS (
+        SELECT 1 FROM supplies s WHERE s.id = orders.supplier_id
+          AND ${TRACKED} AND ${QUEUED} ${checked}
+          AND NOT ${BUSY} AND ${REQUIRES_BALANCE} AND ${FRESH} AND s.balance < ${COST}
+      )`);
+    }
+    clauses.push(Prisma.sql`(${Prisma.join(choices, ' OR ')})`);
+  }
   if (q.supplierId) clauses.push(Prisma.sql`orders.supplier_id = ${q.supplierId}`);
   if (q.supplierStatusIds?.length)
     clauses.push(Prisma.sql`EXISTS (
@@ -85,7 +102,7 @@ function summary(where: Prisma.Sql) {
 }
 
 export async function orderPage(tx: Prisma.TransactionClient, q: ListOrdersQuery) {
-  const where = filter(q);
+  const where = await filter(q);
   const totals = q.includeTotals ? summary(where) : Prisma.sql`SELECT count(*)::int AS total FROM orders WHERE ${where}`;
   const [{ ids, total, ...amounts }] = await tx.$queryRaw<({ ids: number[]; total: number } & Totals)[]>`
     SELECT aggregate.*, ARRAY(

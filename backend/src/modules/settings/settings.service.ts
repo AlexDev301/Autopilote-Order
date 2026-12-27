@@ -149,7 +149,10 @@ export const screenshotRotationSchema = z.object({
   keepErrorShots: z.boolean().default(false)
 });
 
+export const orderViewSchema = z.object({ showTotals: z.boolean().default(false) });
+
 export const SETTINGS = {
+  orderView: orderViewSchema,
   refusalMonitoring: refusalMonitoringSchema,
   methodGroups: methodGroupsSchema,
   screenshotRotation: screenshotRotationSchema,

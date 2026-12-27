@@ -44,6 +44,7 @@ export default function SettingsPage() {
   const settings = useQuery({ queryKey: qk.settings.all, queryFn: settingsApi.get });
   const { hasRole } = useAuth();
   const readOnly = !hasRole('ADMIN');
+  const orderView = useSaveSettings('Настройки списка заданий сохранены');
 
   return (
     <>
@@ -61,6 +62,19 @@ export default function SettingsPage() {
       {settings.isError && <QueryError error={settings.error} onRetry={() => void settings.refetch()} />}
       {settings.data && (
         <Stack gap="lg">
+          <Card p="lg">
+            <Stack gap="sm">
+              <Title order={4}>Список заданий</Title>
+              <Switch
+                label="Показывать финансовую сводку по выборке"
+                aria-label="Показывать финансовую сводку по выборке"
+                description="Над списком появятся сумма заказов, закупка, плановая прибыль и расчёты с поставщиками. Настройка действует для всех пользователей панели."
+                checked={settings.data.orderView?.showTotals ?? false}
+                disabled={readOnly || orderView.isPending}
+                onChange={e => orderView.mutate({ orderView: { showTotals: e.currentTarget.checked } })}
+              />
+            </Stack>
+          </Card>
           {/* key - по содержимому своей части настроек: после сохранения форма пересоздаётся с новыми значениями,
               а фоновая перезагрузка (возврат во вкладку браузера) несохранённые правки не сбрасывает */}
           <CrmStatusesCard

@@ -75,9 +75,9 @@ export function OrderTotals({ data, count }: { data?: Amounts; count?: number })
       </SimpleGrid>
       {data && (data.missingProfit > 0 || data.missingPayment > 0) && (
         <Text size="xs" c="orange" mt="xs">
-          Неполные итоги. {data.missingSales > 0 && `Без суммы CRM — ${data.missingSales}. `}
-          {data.missingPurchase > 0 && `Без полной закупочной цены — ${data.missingPurchase}. `}
-          {data.missingProfit > 0 && `Исключено из прибыли — ${data.missingProfit}. `}
+          Неполные итоги. {data.missingSales > 0 && `Без суммы CRM - ${data.missingSales}. `}
+          {data.missingPurchase > 0 && `Без полной закупочной цены - ${data.missingPurchase}. `}
+          {data.missingProfit > 0 && `Исключено из прибыли - ${data.missingProfit}. `}
           {data.missingPayment > 0 && `Для ${data.missingPayment} заказов не определена сумма оплаты или поставщик.`}
         </Text>
       )}

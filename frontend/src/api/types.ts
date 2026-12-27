@@ -297,10 +297,11 @@ export interface OrderTotals {
 }
 
 export interface OrdersQuery {
+  includeTotals?: boolean;
   deliveryMethodIds?: number[];
   paymentMethodIds?: number[];
   supplierStatusIds?: number[];
-  taskStatus?: TaskStatus[];
+  taskStatus?: (TaskStatus | 'WAITING_TOP_UP')[];
   supplierId?: number;
   autoOrder?: boolean;
   setupTransportNumber?: boolean;
@@ -858,6 +859,7 @@ export interface CrmStatusItem {
 }
 
 export interface Settings {
+  orderView?: { showTotals: boolean };
   refusalMonitoring: RefusalMonitoringSettings;
   blackbox: BlackboxSettings;
   methodGroups: MethodGroups;
@@ -913,6 +915,7 @@ export interface OrderScreenshot {
 }
 
 export interface SettingsPatch {
+  orderView?: { showTotals: boolean };
   refusalMonitoring?: Partial<RefusalMonitoringSettings>;
   blackbox?: Partial<BlackboxSettings>;
   methodGroups?: Partial<MethodGroups>;

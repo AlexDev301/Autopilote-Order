@@ -283,7 +283,22 @@ export interface Order {
   } | null;
 }
 
+export interface OrderTotals {
+  sales: DecimalString | null;
+  purchase: DecimalString | null;
+  profit: DecimalString | null;
+  payable: DecimalString | null;
+  unconfirmed: DecimalString | null;
+  unconfirmedCount: number;
+  missingSales: number;
+  missingPurchase: number;
+  missingProfit: number;
+  missingPayment: number;
+}
+
 export interface OrdersQuery {
+  deliveryMethodIds?: number[];
+  paymentMethodIds?: number[];
   supplierStatusIds?: number[];
   taskStatus?: TaskStatus[];
   supplierId?: number;

@@ -1,15 +1,36 @@
-import { ActionIcon, Badge, Card, Group, MultiSelect, Select, Stack, Text, TextInput, Tooltip } from '@mantine/core';
+import {
+  ActionIcon,
+  Badge,
+  Button,
+  Card,
+  Drawer,
+  Group,
+  Indicator,
+  MultiSelect,
+  Select,
+  Stack,
+  Text,
+  TextInput,
+  Tooltip
+} from '@mantine/core';
 import { DatePickerInput } from '@mantine/dates';
-import { useDebouncedCallback } from '@mantine/hooks';
-import { IconCamera, IconFilterOff, IconListCheck, IconRefresh, IconSearch } from '@tabler/icons-react';
+import { useDebouncedCallback, useElementSize } from '@mantine/hooks';
+import {
+  IconCamera,
+  IconAdjustmentsHorizontal,
+  IconFilterOff,
+  IconListCheck,
+  IconRefresh,
+  IconSearch
+} from '@tabler/icons-react';
 import { keepPreviousData, useQuery } from '@tanstack/react-query';
 import { DataTable } from 'mantine-datatable';
 import { useState } from 'react';
 import { useNavigate } from 'react-router';
 
 import { qk } from '@/api/query-keys';
-import { ordersApi, suppliersApi } from '@/api/services';
-import { type Order, type OrdersQuery, TASK_STATUSES, type TaskStatus } from '@/api/types';
+import { dictionariesApi, ordersApi, suppliersApi } from '@/api/services';
+import { type DictionaryItem, type Order, type OrdersQuery, TASK_STATUSES, type TaskStatus } from '@/api/types';
 import { SupplierStatusBadge } from '@/features/suppliers/supplier-status';
 import { EnumBadge, PageHeader, QueryError } from '@/components/ui';
 import { dayjs, formatDateTime, formatMoney, orDash } from '@/lib/format';
@@ -18,7 +39,31 @@ import { PAGE_SIZES, useUrlParams } from '@/lib/use-url-params';
 
 import { useSupplierOptions } from '../suppliers/hooks';
 
-type Param = 'supplierStatusIds' | 'taskStatus' | 'supplierId' | 'search' | 'autoOrder' | 'from' | 'to' | 'page' | 'limit';
+import { OrderTotals } from './OrderTotals';
+
+const numberList = (value?: string) =>
+  value
+    ?.split(',')
+    .map(Number)
+    .filter(id => Number.isInteger(id) && id > 0);
+const methodOptions = (items: DictionaryItem[] = []) =>
+  items.map(item => ({
+    value: String(item.id),
+    label: item.name + (item.isActive ? '' : ' (архив)')
+  }));
+
+type Param =
+  | 'deliveryMethodIds'
+  | 'paymentMethodIds'
+  | 'supplierStatusIds'
+  | 'taskStatus'
+  | 'supplierId'
+  | 'search'
+  | 'autoOrder'
+  | 'from'
+  | 'to'
+  | 'page'
+  | 'limit';
 
 const statusOptions = TASK_STATUSES.map(s => ({ value: s, label: TASK_STATUS[s].label }));
 
@@ -30,7 +75,9 @@ export default function OrdersPage() {
   const query: OrdersQuery = {
     taskStatus: (url.get('taskStatus')?.split(',').filter(Boolean) as TaskStatus[] | undefined) ?? undefined,
     supplierId: url.getNumber('supplierId'),
-    supplierStatusIds: url.get('supplierStatusIds')?.split(',').map(Number).filter(id => Number.isInteger(id) && id > 0),
+    supplierStatusIds: numberList(url.get('supplierStatusIds')),
+    deliveryMethodIds: numberList(url.get('deliveryMethodIds')),
+    paymentMethodIds: numberList(url.get('paymentMethodIds')),
     search: url.get('search'),
     autoOrder: url.getBool('autoOrder'),
     createdFrom: url.get('from'),
@@ -39,6 +86,31 @@ export default function OrdersPage() {
     page: url.getNumber('page') ?? 1,
     limit: url.getNumber('limit') ?? 50
   };
+
+  const [opened, setOpened] = useState(false);
+  const [activeMethod, setActiveMethod] = useState<'delivery' | 'payment' | null>(null);
+  const methodDropdown = (method: 'delivery' | 'payment') => ({
+    dropdownOpened: activeMethod === method,
+    openOnFocus: false,
+    onDropdownOpen: () => setActiveMethod(method),
+    onDropdownClose: () => setActiveMethod(current => (current === method ? null : current)),
+    onOptionSubmit: () => setActiveMethod(null)
+  });
+  const closeFilters = () => {
+    setActiveMethod(null);
+    setOpened(false);
+  };
+  const { ref, width } = useElementSize<HTMLDivElement>();
+  const delivery = useQuery({
+    queryKey: qk.dictionaries.delivery,
+    queryFn: dictionariesApi.deliveryMethods,
+    enabled: opened
+  });
+  const payment = useQuery({
+    queryKey: qk.dictionaries.payment,
+    queryFn: dictionariesApi.paymentMethods,
+    enabled: opened
+  });
 
   const statuses = useQuery({
     queryKey: ['suppliers', 'status-options', query.supplierId],
@@ -58,8 +130,11 @@ export default function OrdersPage() {
   const pushSearch = useDebouncedCallback((v: string) => url.set({ search: v.trim() }), 400);
 
   const hasFilters = Boolean(
+    query.deliveryMethodIds?.length ||
+    query.paymentMethodIds?.length ||
     query.taskStatus?.length ||
-    query.supplierId || query.supplierStatusIds?.length ||
+    query.supplierId ||
+    query.supplierStatusIds?.length ||
     query.search ||
     query.autoOrder !== undefined ||
     query.createdFrom ||
@@ -67,9 +142,97 @@ export default function OrdersPage() {
   );
 
   const resetFilters = () => {
+    pushSearch.cancel();
     setSearch('');
-    url.set({ taskStatus: null, supplierStatusIds: null, supplierId: null, search: null, autoOrder: null, from: null, to: null });
+    url.set({
+      paymentMethodIds: null,
+      deliveryMethodIds: null,
+      taskStatus: null,
+      supplierStatusIds: null,
+      supplierId: null,
+      search: null,
+      autoOrder: null,
+      from: null,
+      to: null
+    });
   };
+
+  const statusFilter = (
+    <MultiSelect
+      label="Статус"
+      placeholder={query.taskStatus?.length ? undefined : 'Все'}
+      data={statusOptions}
+      value={query.taskStatus ?? []}
+      onChange={v => url.set({ taskStatus: v.join(',') })}
+      clearable
+      w="100%"
+    />
+  );
+  const supplierFilter = (
+    <Select
+      label="Поставщик"
+      placeholder="Все"
+      data={suppliers.data ?? []}
+      value={query.supplierId ? String(query.supplierId) : null}
+      onChange={v => url.set({ supplierId: v, supplierStatusIds: null })}
+      searchable
+      clearable
+      w="100%"
+    />
+  );
+  const supplierStatusFilter = (
+    <MultiSelect
+      label="Статус у поставщика"
+      placeholder={query.supplierStatusIds?.length ? undefined : 'Все'}
+      data={(statuses.data ?? []).map(s => ({
+        value: String(s.id),
+        label: query.supplierId ? s.name : `${s.supplier.name || '#' + s.supplierId} · ${s.name}`
+      }))}
+      value={query.supplierStatusIds?.map(String) ?? []}
+      onChange={v => url.set({ supplierStatusIds: v.join(',') })}
+      searchable
+      clearable
+      maxValues={100}
+      nothingFoundMessage={statuses.isLoading ? 'Загрузка…' : 'Нет статусов'}
+      error={statuses.isError ? 'Не удалось загрузить статусы' : undefined}
+      w="100%"
+    />
+  );
+  const autoFilter = (
+    <Select
+      label="Автозаказ"
+      placeholder="Все"
+      data={[
+        { value: 'true', label: 'Включён' },
+        { value: 'false', label: 'Выключен' }
+      ]}
+      value={url.get('autoOrder') ?? null}
+      onChange={v => url.set({ autoOrder: v })}
+      clearable
+      w="100%"
+    />
+  );
+  const dateFilter = (
+    <DatePickerInput
+      type="range"
+      label="Создано"
+      placeholder="Период"
+      valueFormat="DD.MM.YYYY"
+      value={[url.get('from') ?? null, url.get('to') ?? null]}
+      onChange={([from, to]) => url.set({ from, to })}
+      clearable
+      w="100%"
+    />
+  );
+  const extraCount = [
+    query.deliveryMethodIds?.length,
+    query.paymentMethodIds?.length,
+    width < 445 && query.taskStatus?.length,
+    width < 620 && query.supplierId,
+    width < 825 && query.supplierStatusIds?.length,
+    width < 1040 && (query.createdFrom || query.createdTo),
+    width < 1220 && query.autoOrder !== undefined
+  ].filter(Boolean).length;
 
   return (
     <>
@@ -87,75 +250,38 @@ export default function OrdersPage() {
       />
 
       <Card p="md" mb="md">
-        <Group gap="sm" align="flex-end" wrap="wrap">
+        <Group ref={ref} gap="xs" align="flex-end" wrap="nowrap">
           <TextInput
             label="Поиск"
-            placeholder="№ CRM, получатель, телефон, ТТН"
+            placeholder="CRM, телефон, ТТН"
             leftSection={<IconSearch size={16} />}
             value={search}
             onChange={e => {
               setSearch(e.currentTarget.value);
               pushSearch(e.currentTarget.value);
             }}
-            w={{ base: '100%', sm: 250 }}
+            style={{ flex: '1.35 1 0', minWidth: 0 }}
           />
-          <MultiSelect
-            label="Статус"
-            placeholder={query.taskStatus?.length ? undefined : 'Все'}
-            data={statusOptions}
-            value={query.taskStatus ?? []}
-            onChange={v => url.set({ taskStatus: v.join(',') })}
-            clearable
-            w={{ base: '100%', sm: 220 }}
-          />
-          <Select
-            label="Поставщик"
-            placeholder="Все"
-            data={suppliers.data ?? []}
-            value={query.supplierId ? String(query.supplierId) : null}
-            onChange={v => url.set({ supplierId: v, supplierStatusIds: null })}
-            searchable
-            clearable
-            w={{ base: '100%', sm: 200 }}
-          />
-          <MultiSelect
-            label="Статус у поставщика"
-            placeholder={query.supplierStatusIds?.length ? undefined : 'Все'}
-            data={(statuses.data ?? []).map(s => ({
-              value: String(s.id),
-              label: query.supplierId ? s.name : `${s.supplier.name || '#' + s.supplierId} · ${s.name}`
-            }))}
-            value={query.supplierStatusIds?.map(String) ?? []}
-            onChange={v => url.set({ supplierStatusIds: v.join(',') })}
-            searchable
-            clearable
-            maxValues={100}
-            nothingFoundMessage={statuses.isLoading ? 'Загрузка…' : 'Нет статусов'}
-            error={statuses.isError ? 'Не удалось загрузить статусы' : undefined}
-            w={{ base: '100%', sm: 270 }}
-          />
-          <Select
-            label="Автозаказ"
-            placeholder="Все"
-            data={[
-              { value: 'true', label: 'Включён' },
-              { value: 'false', label: 'Выключен' }
-            ]}
-            value={url.get('autoOrder') ?? null}
-            onChange={v => url.set({ autoOrder: v })}
-            clearable
-            w={{ base: '100%', sm: 140 }}
-          />
-          <DatePickerInput
-            type="range"
-            label="Создано"
-            placeholder="Период"
-            valueFormat="DD.MM.YYYY"
-            value={[url.get('from') ?? null, url.get('to') ?? null]}
-            onChange={([from, to]) => url.set({ from, to })}
-            clearable
-            w={{ base: '100%', sm: 200 }}
-          />
+          {width >= 445 && <div style={{ flex: '1 1 0', minWidth: 0 }}>{statusFilter}</div>}
+          {width >= 620 && <div style={{ flex: '1 1 0', minWidth: 0 }}>{supplierFilter}</div>}
+          {width >= 825 && <div style={{ flex: '1.3 1 0', minWidth: 0 }}>{supplierStatusFilter}</div>}
+          {width >= 1040 && <div style={{ width: 222 }}>{dateFilter}</div>}
+          {width >= 1220 && <div style={{ width: 134 }}>{autoFilter}</div>}
+          <Tooltip label="Дополнительные фильтры">
+            <div>
+              <Indicator disabled={!extraCount} label={extraCount} size={16}>
+                <ActionIcon
+                  size={36}
+                  variant={extraCount ? 'filled' : 'default'}
+                  aria-label="Дополнительные фильтры"
+                  aria-expanded={opened}
+                  onClick={() => setOpened(true)}
+                >
+                  <IconAdjustmentsHorizontal size={19} />
+                </ActionIcon>
+              </Indicator>
+            </div>
+          </Tooltip>
           {hasFilters && (
             <Tooltip label="Сбросить фильтры">
               <ActionIcon variant="light" color="gray" size={36} onClick={resetFilters} aria-label="Сбросить фильтры">
@@ -166,10 +292,58 @@ export default function OrdersPage() {
         </Group>
       </Card>
 
+      <Drawer opened={opened} onClose={closeFilters} title="Дополнительные фильтры" position="right" size="sm">
+        <Stack>
+          <MultiSelect
+            {...methodDropdown('delivery')}
+            label="Способ доставки"
+            placeholder="Все способы доставки"
+            data={methodOptions(delivery.data)}
+            value={query.deliveryMethodIds?.map(String) ?? []}
+            onChange={v => url.set({ deliveryMethodIds: v.join(',') })}
+            error={delivery.isError ? 'Не удалось загрузить способы доставки' : undefined}
+            nothingFoundMessage={delivery.isPending ? 'Загрузка…' : 'Нет способов доставки'}
+            searchable
+            clearable
+            maxValues={100}
+          />
+          <MultiSelect
+            {...methodDropdown('payment')}
+            label="Способ оплаты"
+            placeholder="Все способы оплаты"
+            data={methodOptions(payment.data)}
+            value={query.paymentMethodIds?.map(String) ?? []}
+            onChange={v => url.set({ paymentMethodIds: v.join(',') })}
+            error={payment.isError ? 'Не удалось загрузить способы оплаты' : undefined}
+            nothingFoundMessage={payment.isPending ? 'Загрузка…' : 'Нет способов оплаты'}
+            searchable
+            clearable
+            maxValues={100}
+          />
+          {width < 445 && statusFilter}
+          {width < 620 && supplierFilter}
+          {width < 825 && supplierStatusFilter}
+          {width < 1040 && dateFilter}
+          {width < 1220 && autoFilter}
+          <Group justify="space-between">
+            <Button variant="subtle" color="gray" disabled={!hasFilters} onClick={resetFilters}>
+              Сбросить все
+            </Button>
+            <Button onClick={closeFilters}>Готово</Button>
+          </Group>
+        </Stack>
+      </Drawer>
+
       {orders.isError ? (
         <QueryError error={orders.error} onRetry={() => void orders.refetch()} />
       ) : (
         <Card p={0}>
+          {(orders.isPending || orders.isPlaceholderData || orders.data?.totals) && (
+            <OrderTotals
+              data={orders.isPlaceholderData ? undefined : orders.data?.totals}
+              count={orders.isPlaceholderData ? undefined : orders.data?.total}
+            />
+          )}
           <DataTable<Order>
             minHeight={280}
             highlightOnHover
@@ -207,9 +381,13 @@ export default function OrdersPage() {
                     <Group gap={4} wrap="nowrap">
                       {o.balanceWait ? (
                         <Tooltip label={o.blockedReason} multiline w={280} withArrow>
-                          <Badge color="orange" variant="light">{o.balanceWait}</Badge>
+                          <Badge color="orange" variant="light">
+                            {o.balanceWait}
+                          </Badge>
                         </Tooltip>
-                      ) : <EnumBadge value={o.taskStatus} map={TASK_STATUS} />}
+                      ) : (
+                        <EnumBadge value={o.taskStatus} map={TASK_STATUS} />
+                      )}
                       {o.items.some(i => (i.ownStockQty ?? 0) > 0) && (
                         <Tooltip label="Товар есть на нашем складе">
                           <Badge size="xs" color="orange" variant="outline">

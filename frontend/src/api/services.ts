@@ -35,6 +35,7 @@ import type {
   Order,
   OrderPlan,
   OrdersQuery,
+  OrderTotals,
   OrderStats,
   OutboxPage,
   OutboxStatus,
@@ -122,7 +123,16 @@ export const authApi = {
 export const ordersApi = {
   list: (q: OrdersQuery) =>
     http
-      .get<Paginated<Order>>('/orders', { params: cleanParams({ ...q, supplierStatusIds: q.supplierStatusIds?.join(','), taskStatus: q.taskStatus?.join(',') }) })
+      .get<Paginated<Order> & { totals?: OrderTotals }>('/orders', {
+        params: cleanParams({
+          ...q,
+          includeTotals: true,
+          supplierStatusIds: q.supplierStatusIds?.join(','),
+          deliveryMethodIds: q.deliveryMethodIds?.join(','),
+          paymentMethodIds: q.paymentMethodIds?.join(','),
+          taskStatus: q.taskStatus?.join(',')
+        })
+      })
       .then(r => r.data),
   stats: () => http.get<OrderStats>('/orders/stats').then(r => r.data),
   get: (id: number) => http.get<Order>(`/orders/${id}`).then(r => r.data),

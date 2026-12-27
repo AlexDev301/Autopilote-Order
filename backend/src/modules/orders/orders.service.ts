@@ -10,9 +10,9 @@ import crypto from 'node:crypto';
 import { Prisma } from '@/generated/prisma/client';
 import type { TaskStatus, TtnMode, UserRole } from '@/generated/prisma/enums';
 import { dependsOnTtn, policyForSupplierId } from './ttn-policy';
-import { blindIndex, decryptJson, decryptOpt } from '@/lib/crypto';
+import { decryptJson, decryptOpt } from '@/lib/crypto';
 import { prisma } from '@/lib/prisma';
-import { normalizePhone } from '@/modules/crm/salesdrive/salesdrive.mapper';
+import { orderPage } from './order-totals';
 import * as crm from '@/modules/crm/crm-writeback.service';
 import * as settings from '@/modules/settings/settings.service';
 import * as files from '@/modules/files/files.service';
@@ -168,46 +168,17 @@ function lockOwner(auth: AuthContext | undefined) {
 }
 
 export async function list(q: ListOrdersQuery, auth?: AuthContext) {
-  const statuses = q.supplierStatusIds?.length ? await prisma.supplierStatus.findMany({
-    where: { id: { in: q.supplierStatusIds }, supplierId: q.supplierId },
-    select: { supplierId: true, key: true }
-  }) : null;
-  const where: Prisma.OrderWhereInput = {
-    // Коды уникальны только внутри поставщика. При удалённом статусе явно требуем пустую выборку.
-    ...(statuses && (statuses.length
-      ? { AND: { OR: statuses.map(s => ({ supplierId: s.supplierId, supplierStatusCode: s.key })) } }
-      : { id: { in: [] } })),
-    taskStatus: q.taskStatus ? { in: q.taskStatus } : undefined,
-    autoOrder: q.autoOrder,
-    setupTransportNumber: q.setupTransportNumber,
-    supplierId: q.supplierId,
-    createdAt: q.createdFrom || q.createdTo ? { gte: q.createdFrom, lte: q.createdTo } : undefined,
-    // ФИО и телефон зашифрованы: телефон ищется точным совпадением через слепой индекс,
-    // поиск по части ФИО недоступен
-    ...(q.search && {
-      OR: [
-        { originalId: q.search },
-        { deliveryNumber: { contains: q.search } },
-        { supplierOrderId: { contains: q.search } },
-        ...(normalizePhone(q.search)?.length === 12
-          ? [{ recipientPhoneHash: blindIndex(normalizePhone(q.search)) }]
-          : [])
-      ]
-    })
-  };
-
-  const [items, total] = await Promise.all([
-    prisma.order.findMany({
-      where,
-      include,
-      orderBy: { createdAt: 'desc' },
-      skip: (q.page - 1) * q.limit,
-      take: q.limit
-    }),
-    prisma.order.count({ where })
-  ]);
+  // Итоги и строки одной страницы читаем в одном снимке, даже когда исполнитель меняет статус.
+  const { items, total, totals } = await prisma.$transaction(async tx => {
+    const { ids, total, totals } = await orderPage(tx, q);
+    const items = await tx.order.findMany({
+      where: { id: { in: ids } }, include, orderBy: [{ createdAt: 'desc' }, { id: 'desc' }]
+    });
+    return { items, total, totals };
+  }, { isolationLevel: 'RepeatableRead' });
 
   return {
+    ...(totals && { totals }),
     items: await (async () => {
       // Цвет статуса у поставщика - одним запросом на страницу
       const ids = items.filter(o => o.taskStatus === 'NEW' && o.supplier?.trackBalance && o.supplier.paymentMode === 'BALANCE').map(o => o.id);

@@ -1,3 +1,4 @@
+import * as groups from "./groups";
 import { saveScenario } from "./templates";
 import { Router } from "express";
 import { z } from "zod";
@@ -23,6 +24,45 @@ marketsRouter.use((_req, res, next) => {
 marketsRouter.get("/", admin, async (_req, res) => {
   res.json(await accounts.list());
 });
+marketsRouter.post(
+  "/groups",
+  admin,
+  validate({ body: groups.createGroup }),
+  async (req, res) => {
+    res
+      .status(201)
+      .json(
+        await groups.saveGroup(
+          req.validated.body as z.infer<typeof groups.createGroup>,
+        ),
+      );
+  },
+);
+marketsRouter.put(
+  "/groups/:id",
+  admin,
+  validate({ params, body: groups.editGroup }),
+  async (req, res) => {
+    res.json(
+      await groups.saveGroup(
+        req.validated.body as z.infer<typeof groups.editGroup>,
+        (req.validated.params as ItemIdParams).id,
+      ),
+    );
+  },
+);
+marketsRouter.delete(
+  "/groups/:id",
+  admin,
+  validate({ params, query: groups.deleteGroup }),
+  async (req, res) => {
+    await groups.removeGroup(
+      (req.validated.params as ItemIdParams).id,
+      (req.validated.query as z.infer<typeof groups.deleteGroup>).previousName,
+    );
+    res.status(204).end();
+  },
+);
 marketsRouter.post(
   "/",
   admin,

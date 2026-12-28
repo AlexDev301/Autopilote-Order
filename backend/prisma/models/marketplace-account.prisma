@@ -1,5 +1,7 @@
 // Независимая очередь сверки кабинетов. Связь с CRM справочная.
 model MarketplaceAccount {
+  groupId     Int?      @map("group_id")
+  group       MarketplaceGroup? @relation(fields: [groupId], references: [id], onDelete: SetNull)
   id          Int       @id @default(autoincrement())
   name        String
   siteKey     String?   @map("site_key")
@@ -19,6 +21,15 @@ model MarketplaceAccount {
   leaseHash   String?   @map("lease_hash")
   leaseUntil  DateTime? @map("lease_until")
   revision    Int       @default(1)
+  @@index([groupId])
   @@index([runnerId, enabled, nextAt])
   @@map("marketplace_accounts")
+}
+
+model MarketplaceGroup {
+  id       Int    @id @default(autoincrement())
+  name     String
+  nameKey  String @unique @map("name_key")
+  accounts MarketplaceAccount[]
+  @@map("marketplace_groups")
 }

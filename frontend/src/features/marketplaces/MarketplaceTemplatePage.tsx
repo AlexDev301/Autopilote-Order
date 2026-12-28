@@ -1,3 +1,4 @@
+import { accountTitle, type MarketGroup } from './groups';
 import {
   Alert,
   Anchor,
@@ -102,7 +103,7 @@ const starter: SaveTemplateDto = {
 };
 type Version = { version: number; at: string | null; dto: SaveTemplateDto };
 type Detail = { id: number; name: string; revision: number; enabled: boolean; versions: Version[] };
-type Source = { id: number; name: string; templateVersion: number };
+type Source = { groupId: number | null; id: number; name: string; templateVersion: number };
 const path = (id: number) => '/marketplaces/' + id + '/template';
 const key = (id: number) => ['marketplace-template', id];
 const load = async (id: number) => (await http.get<Detail>(path(id))).data;
@@ -172,8 +173,9 @@ function Workspace({ data }: { data: Detail }) {
   const meta = useQuery({ queryKey: qk.templatesMeta, queryFn: templatesApi.meta, staleTime: Infinity });
   const options = useQuery({
     queryKey: ['marketplace-accounts'],
-    queryFn: async () => (await http.get<{ items: Source[] }>('/marketplaces')).data
+    queryFn: async () => (await http.get<{ items: Source[]; groups: MarketGroup[] }>('/marketplaces')).data
   });
+  const account = options.data?.items.find(a => a.id === id);
   const sources = options.data?.items.filter(a => a.id !== id && a.templateVersion) ?? [];
   const draftValue = parse(draft, current?.dto ?? starter);
   const changed = !!current && !!draftValue && domains(current.dto) !== domains(draftValue);
@@ -223,7 +225,7 @@ function Workspace({ data }: { data: Detail }) {
         </Group>
       </Anchor>
       <PageHeader
-        title={'Шаблон · ' + name}
+        title={'Шаблон · ' + (account ? accountTitle(options.data, account) : name)}
         icon={IconTemplate}
         description="Вход в кабинет, обработка всплывающих окон и чтение баланса"
         actions={
@@ -292,7 +294,10 @@ function Workspace({ data }: { data: Detail }) {
                       searchable
                       value={null}
                       placeholder="Копировать шаблон другого кабинета"
-                      data={sources.map(s => ({ value: String(s.id), label: s.name + ' · v' + s.templateVersion }))}
+                      data={sources.map(s => ({
+                        value: String(s.id),
+                        label: accountTitle(options.data, s) + ' · v' + s.templateVersion
+                      }))}
                       onChange={v => {
                         if (v)
                           void load(Number(v))

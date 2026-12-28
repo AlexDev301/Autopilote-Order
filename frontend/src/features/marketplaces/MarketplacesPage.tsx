@@ -1,3 +1,6 @@
+import { useSessionStorage } from '@mantine/hooks';
+import { GroupFilter, GroupsDialog, GroupBadge } from './MarketplaceGroups';
+import { accountTitle, type MarketGroup } from './groups';
 import {
   Alert,
   Badge,
@@ -21,7 +24,15 @@ import {
 } from '@mantine/core';
 import { useForm } from '@mantine/form';
 import { modals } from '@mantine/modals';
-import { IconTemplate, IconWallet, IconPlus, IconHistory, IconSettings, IconRefresh } from '@tabler/icons-react';
+import {
+  IconFolders,
+  IconTemplate,
+  IconWallet,
+  IconPlus,
+  IconHistory,
+  IconSettings,
+  IconRefresh
+} from '@tabler/icons-react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { Link, useNavigate } from 'react-router';
 import { useState } from 'react';
@@ -37,6 +48,7 @@ type Account = {
   revision: number;
   name: string;
   runnerId: number;
+  groupId: number | null;
   siteKey: string | null;
   enabled: boolean;
   templateVersion: number;
@@ -51,7 +63,7 @@ type Account = {
   error: string | null;
   level: 'OK' | 'LOW' | 'NEGATIVE';
 };
-type Data = { items: Account[]; runners: Choice[]; sites: (Choice & { active: boolean })[] };
+type Data = { groups: MarketGroup[]; items: Account[]; runners: Choice[]; sites: (Choice & { active: boolean })[] };
 const path = '/marketplaces';
 const money = (v: string | number | null) =>
   v === null
@@ -63,21 +75,27 @@ const siteLabel = (choices: Choice[], key: string | null) =>
 function Editor({
   data,
   item,
+  defaultGroup,
   close,
   refresh
 }: {
   data: Data;
   item?: Account;
+  defaultGroup: number | null;
   close: () => void;
   refresh: () => void;
 }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const navigate = useNavigate();
+  const [creatingGroup, setCreatingGroup] = useState(false);
+  const [added, setAdded] = useState<MarketGroup[]>([]);
+  const available = [...data.groups, ...added.filter(g => !data.groups.some(other => other.id === g.id))];
   const cache = useQueryClient();
   const form = useForm({
     initialValues: {
       name: item?.name ?? '',
+      groupId: (item ? item.groupId : defaultGroup)?.toString() ?? null,
       runnerId: item ? String(item.runnerId) : data.runners.length === 1 ? data.runners[0]?.value : null,
       siteKey: item?.siteKey ?? null,
       login: '',
@@ -94,6 +112,8 @@ function Editor({
       const { login, password, ...rest } = v;
       const payload = {
         ...rest,
+        groupId: v.groupId ? Number(v.groupId) : null,
+        previousGroupId: item?.groupId,
         runnerId: Number(v.runnerId),
         threshold: v.threshold === '' ? null : Number(v.threshold),
         revision: item?.revision,
@@ -142,11 +162,27 @@ function Editor({
         <Stack gap="md">
           <TextInput
             label="Название кабинета"
-            placeholder="Например, Prom · основной магазин"
+            placeholder="Например, Основной магазин"
             required
             maxLength={100}
             {...form.getInputProps('name')}
           />
+          <Group align="end" gap="xs" wrap="nowrap">
+            <Select
+              flex={1}
+              miw={0}
+              clearable
+              searchable
+              label="Группа"
+              placeholder="Без группы"
+              nothingFoundMessage="Создайте группу кнопкой справа"
+              data={available.map(g => ({ value: String(g.id), label: g.name }))}
+              {...form.getInputProps('groupId')}
+            />
+            <Button variant="default" onClick={() => setCreatingGroup(true)} leftSection={<IconPlus size={14} />}>
+              Группа
+            </Button>
+          </Group>
           <SimpleGrid cols={{ base: 1, sm: 2 }}>
             <Select
               label="Исполнитель"
@@ -229,6 +265,17 @@ function Editor({
           </Group>
         </Stack>
       </form>
+      {creatingGroup && (
+        <GroupsDialog
+          data={data}
+          refresh={refresh}
+          onClose={() => setCreatingGroup(false)}
+          onCreated={g => {
+            setAdded(old => [...old, g]);
+            form.setFieldValue('groupId', String(g.id));
+          }}
+        />
+      )}
     </Drawer>
   );
 }
@@ -240,6 +287,11 @@ export default function MarketplacesPage() {
     refetchInterval: 5000
   });
   const data = query.data;
+  const [manage, setManage] = useState(false);
+  const [filter, setFilter] = useSessionStorage<string>({ key: 'ao-marketplace-group', defaultValue: 'all' });
+  const selected = data?.groups.find(g => String(g.id) === filter);
+  const active = selected ? String(selected.id) : filter === 'none' && data?.groups.length ? 'none' : 'all';
+  const visible = data?.items.filter(a => active === 'all' || a.groupId === (selected?.id ?? null)) ?? [];
   const [editor, setEditor] = useState<Account | 'new' | null>(null);
   const [historyId, setHistoryId] = useState<number | null>(null);
   const [busy, setBusy] = useState<number | null>(null);
@@ -265,14 +317,41 @@ export default function MarketplacesPage() {
         title="Маркетплейсы"
         description="Баланс кабинетов и предупреждения в Telegram. Проверки идут параллельно с заказами."
         actions={
-          <Button leftSection={<IconPlus size={16} />} disabled={!data} onClick={() => setEditor('new')}>
-            Добавить кабинет
-          </Button>
+          <Group gap="xs">
+            <Button
+              variant="default"
+              leftSection={<IconFolders size={16} />}
+              disabled={!data}
+              onClick={() => setManage(true)}
+            >
+              Группы
+            </Button>
+            <Button leftSection={<IconPlus size={16} />} disabled={!data} onClick={() => setEditor('new')}>
+              Добавить кабинет
+            </Button>
+          </Group>
         }
       />
       {query.isLoading && <Loader />}
       {query.isError && <QueryError error={query.error} onRetry={refresh} />}
-      {data && !data.items.length && (
+      {data && manage && <GroupsDialog data={data} refresh={refresh} onClose={() => setManage(false)} />}
+      {data && data.groups.length > 0 && <GroupFilter data={data} active={active} onSelect={setFilter} />}
+      {data && active !== 'all' && !visible.length && (
+        <Card withBorder py="xl">
+          <Stack align="center" gap="xs">
+            <Title order={4}>{selected ? 'В группе пока нет кабинетов' : 'Все кабинеты распределены'}</Title>
+            {selected && (
+              <Text size="sm" c="dimmed" ta="center">
+                Добавьте новый кабинет или выберите существующие в разделе «Группы».
+              </Text>
+            )}
+            <Button variant="subtle" onClick={() => setFilter('all')}>
+              Показать все кабинеты
+            </Button>
+          </Stack>
+        </Card>
+      )}
+      {data && active === 'all' && !data.items.length && (
         <Card withBorder py="xl">
           <Stack align="center" gap="xs">
             <IconWallet size={32} />
@@ -284,158 +363,164 @@ export default function MarketplacesPage() {
         </Card>
       )}
       <SimpleGrid cols={{ base: 1, lg: 2 }}>
-        {data?.items.map(a => {
-          const runner = data.runners.find(r => r.value === String(a.runnerId));
-          const due = Date.parse(a.nextAt) <= query.dataUpdatedAt;
-          const color = a.level === 'NEGATIVE' ? 'red' : a.level === 'LOW' ? 'orange' : undefined;
-          return (
-            <Card key={a.id} withBorder>
-              <Stack gap="sm">
-                <Group justify="space-between">
-                  <Title order={4} style={{ overflowWrap: 'anywhere' }}>
-                    {a.name}
-                  </Title>
-                  <Badge
-                    color={
-                      !a.enabled || !a.templateVersion
-                        ? 'gray'
-                        : !runner || a.error
-                          ? 'red'
-                          : a.checking || due
-                            ? 'blue'
-                            : 'teal'
-                    }
-                    variant="light"
-                  >
-                    {!a.templateVersion
-                      ? 'Нет шаблона'
-                      : !a.enabled
-                        ? 'Отключён'
-                        : !runner
-                          ? 'Нет исполнителя'
-                          : a.checking
-                            ? 'Проверяем'
-                            : due
-                              ? 'В очереди'
-                              : a.error
-                                ? 'Ошибка'
-                                : 'По расписанию'}
-                  </Badge>
-                </Group>
-                <Text size="sm" c="dimmed">
-                  {siteLabel(data.sites, a.siteKey)} · {runner?.label ?? 'Проверьте ключ исполнителя'}
-                </Text>
-                <Group align="baseline">
-                  <Text fz={28} fw={700} c={color}>
-                    {money(a.balance)}
-                  </Text>
-                  {color && (
-                    <Badge variant="light" color={color}>
-                      {a.level === 'NEGATIVE' ? 'Минус' : 'Низкий баланс'}
+        {data &&
+          visible.map(a => {
+            const group = data.groups.find(g => g.id === a.groupId);
+            const runner = data.runners.find(r => r.value === String(a.runnerId));
+            const due = Date.parse(a.nextAt) <= query.dataUpdatedAt;
+            const color = a.level === 'NEGATIVE' ? 'red' : a.level === 'LOW' ? 'orange' : undefined;
+            return (
+              <Card key={a.id} withBorder>
+                <Stack gap="sm">
+                  <Group justify="space-between">
+                    <Group gap="xs" miw={0}>
+                      <Title order={4} style={{ overflowWrap: 'anywhere' }}>
+                        {a.name}
+                      </Title>
+                      {group && <GroupBadge group={group} />}
+                    </Group>
+                    <Badge
+                      color={
+                        !a.enabled || !a.templateVersion
+                          ? 'gray'
+                          : !runner || a.error
+                            ? 'red'
+                            : a.checking || due
+                              ? 'blue'
+                              : 'teal'
+                      }
+                      variant="light"
+                    >
+                      {!a.templateVersion
+                        ? 'Нет шаблона'
+                        : !a.enabled
+                          ? 'Отключён'
+                          : !runner
+                            ? 'Нет исполнителя'
+                            : a.checking
+                              ? 'Проверяем'
+                              : due
+                                ? 'В очереди'
+                                : a.error
+                                  ? 'Ошибка'
+                                  : 'По расписанию'}
                     </Badge>
+                  </Group>
+                  <Text size="sm" c="dimmed">
+                    {siteLabel(data.sites, a.siteKey)} · {runner?.label ?? 'Проверьте ключ исполнителя'}
+                  </Text>
+                  <Group align="baseline">
+                    <Text fz={28} fw={700} c={color}>
+                      {money(a.balance)}
+                    </Text>
+                    {color && (
+                      <Badge variant="light" color={color}>
+                        {a.level === 'NEGATIVE' ? 'Минус' : 'Низкий баланс'}
+                      </Badge>
+                    )}
+                  </Group>
+                  {a.balanceAt && (
+                    <Text size="xs" c="dimmed">
+                      Баланс на {formatDateTime(a.balanceAt)}
+                    </Text>
                   )}
-                </Group>
-                {a.balanceAt && (
-                  <Text size="xs" c="dimmed">
-                    Баланс на {formatDateTime(a.balanceAt)}
+                  {a.error && (
+                    <Alert color="red" title={'Ошибка проверки · ' + formatDateTime(a.checkedAt)}>
+                      {a.error}
+                    </Alert>
+                  )}
+                  <Text size="sm">
+                    {a.threshold == null ? 'Предупреждать только при минусе' : 'Порог ' + money(a.threshold)} · Интервал{' '}
+                    {a.intervalMin} мин
                   </Text>
-                )}
-                {a.error && (
-                  <Alert color="red" title={'Ошибка проверки · ' + formatDateTime(a.checkedAt)}>
-                    {a.error}
-                  </Alert>
-                )}
-                <Text size="sm">
-                  {a.threshold == null ? 'Предупреждать только при минусе' : 'Порог ' + money(a.threshold)} · Интервал{' '}
-                  {a.intervalMin} мин
-                </Text>
-                {a.enabled && !!a.templateVersion && (
-                  <Text size="sm" c="dimmed">
-                    {a.checking
-                      ? 'Идёт проверка'
-                      : due
-                        ? 'Ожидаем исполнителя с ' + formatDateTime(a.nextAt)
-                        : 'Следующая проверка ' + formatDateTime(a.nextAt)}
-                  </Text>
-                )}
-                {!a.templateVersion && (
-                  <Text size="sm" c="dimmed">
-                    Для запуска сохраните шаблон проверки баланса.
-                  </Text>
-                )}
-                <Divider mt="auto" />
-                <Group gap="xs">
-                  <Button
-                    component={Link}
-                    to={path + '/' + a.id + '/template'}
-                    size="xs"
-                    variant={a.templateVersion ? 'default' : 'filled'}
-                    leftSection={<IconTemplate size={15} />}
-                  >
-                    {a.templateVersion ? 'Шаблон · v' + a.templateVersion : 'Создать шаблон'}
-                  </Button>
-                  <Button
-                    size="xs"
-                    variant="light"
-                    leftSection={<IconRefresh size={15} />}
-                    disabled={!a.templateVersion || !runner || !a.enabled || a.checking || busy !== null}
-                    onClick={() => void action(a)}
-                  >
-                    Проверить
-                  </Button>
-                  <Button
-                    size="xs"
-                    variant="default"
-                    leftSection={<IconHistory size={15} />}
-                    onClick={() => setHistoryId(a.id)}
-                  >
-                    История
-                  </Button>
-                  <Button
-                    size="xs"
-                    variant="default"
-                    leftSection={<IconSettings size={15} />}
-                    onClick={() => setEditor(a)}
-                  >
-                    Настроить
-                  </Button>
-                  <Button
-                    size="xs"
-                    color="red"
-                    variant="subtle"
-                    disabled={busy !== null}
-                    onClick={() =>
-                      modals.openConfirmModal({
-                        title: 'Удалить кабинет «' + a.name + '»?',
-                        children: (
-                          <Text size="sm">
-                            Удалятся данные входа, шаблон и история проверок. Справочник CRM сохранится.
-                          </Text>
-                        ),
-                        labels: { confirm: 'Удалить', cancel: 'Отмена' },
-                        confirmProps: { color: 'red' },
-                        onConfirm: () => void action(a, true)
-                      })
-                    }
-                  >
-                    Удалить
-                  </Button>
-                </Group>
-              </Stack>
-            </Card>
-          );
-        })}
+                  {a.enabled && !!a.templateVersion && (
+                    <Text size="sm" c="dimmed">
+                      {a.checking
+                        ? 'Идёт проверка'
+                        : due
+                          ? 'Ожидаем исполнителя с ' + formatDateTime(a.nextAt)
+                          : 'Следующая проверка ' + formatDateTime(a.nextAt)}
+                    </Text>
+                  )}
+                  {!a.templateVersion && (
+                    <Text size="sm" c="dimmed">
+                      Для запуска сохраните шаблон проверки баланса.
+                    </Text>
+                  )}
+                  <Divider mt="auto" />
+                  <Group gap="xs">
+                    <Button
+                      component={Link}
+                      to={path + '/' + a.id + '/template'}
+                      size="xs"
+                      variant={a.templateVersion ? 'default' : 'filled'}
+                      leftSection={<IconTemplate size={15} />}
+                    >
+                      {a.templateVersion ? 'Шаблон · v' + a.templateVersion : 'Создать шаблон'}
+                    </Button>
+                    <Button
+                      size="xs"
+                      variant="light"
+                      leftSection={<IconRefresh size={15} />}
+                      disabled={!a.templateVersion || !runner || !a.enabled || a.checking || busy !== null}
+                      onClick={() => void action(a)}
+                    >
+                      Проверить
+                    </Button>
+                    <Button
+                      size="xs"
+                      variant="default"
+                      leftSection={<IconHistory size={15} />}
+                      onClick={() => setHistoryId(a.id)}
+                    >
+                      История
+                    </Button>
+                    <Button
+                      size="xs"
+                      variant="default"
+                      leftSection={<IconSettings size={15} />}
+                      onClick={() => setEditor(a)}
+                    >
+                      Настроить
+                    </Button>
+                    <Button
+                      size="xs"
+                      color="red"
+                      variant="subtle"
+                      disabled={busy !== null}
+                      onClick={() =>
+                        modals.openConfirmModal({
+                          title: 'Удалить кабинет «' + accountTitle(data, a) + '»?',
+                          children: (
+                            <Text size="sm">
+                              Удалятся данные входа, шаблон и история проверок. Справочник CRM сохранится.
+                            </Text>
+                          ),
+                          labels: { confirm: 'Удалить', cancel: 'Отмена' },
+                          confirmProps: { color: 'red' },
+                          onConfirm: () => void action(a, true)
+                        })
+                      }
+                    >
+                      Удалить
+                    </Button>
+                  </Group>
+                </Stack>
+              </Card>
+            );
+          })}
       </SimpleGrid>
       {editor && data && (
         <Editor
           item={editor === 'new' ? undefined : editor}
+          defaultGroup={selected?.id ?? null}
           data={data}
           close={() => setEditor(null)}
           refresh={refresh}
         />
       )}
       {history && (
-        <Modal opened onClose={() => setHistoryId(null)} title={'История · ' + history.name} size="lg">
+        <Modal opened onClose={() => setHistoryId(null)} title={'История · ' + accountTitle(data, history)} size="lg">
           {!history.history.length ? (
             <Text c="dimmed">Проверок ещё не было</Text>
           ) : (

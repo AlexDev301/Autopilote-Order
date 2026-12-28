@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it } from "vitest";
 import { HAS_TEST_DB } from "./setup";
 const { prisma } = await import("@/lib/prisma");
+const g = await import("@/modules/marketplaces/groups");
 const m = await import("@/modules/marketplaces/accounts");
 const { getCatalog } = await import("@/modules/crm/sites");
 const { notificationKind } =
@@ -62,7 +63,7 @@ it("strict signed amounts and no guessed zero", () => {
 describe.skipIf(!HAS_TEST_DB)("Независимая очередь маркетплейсов", () => {
   beforeEach(async () => {
     await prisma.$executeRawUnsafe(
-      "TRUNCATE marketplace_accounts, tickets, api_keys, app_settings RESTART IDENTITY CASCADE",
+      "TRUNCATE marketplace_accounts, marketplace_groups, tickets, api_keys, app_settings RESTART IDENTITY CASCADE",
     );
     await prisma.apiKey.create({
       data: {
@@ -72,6 +73,109 @@ describe.skipIf(!HAS_TEST_DB)("Независимая очередь марке�
         scopes: [...m.scopes],
       },
     });
+  });
+  it("keeps active claims, templates and history intact when grouping accounts", async () => {
+    const first = await m.save(null, dto);
+    const second = await m.save(null, { ...dto, name: "Тест" });
+    const pending = await m.claim(1);
+    const previous = await prisma.marketplaceAccount.findMany({
+      orderBy: { id: "asc" },
+    });
+    const group = await g.saveGroup(
+      g.createGroup.parse({
+        name: "  Prom  ua  ",
+        addIds: [first.id, second.id],
+      }),
+    );
+    expect(group.name).toBe("Prom ua");
+    const list = await m.list();
+    expect(list.groups).toEqual([group]);
+    expect(list.items.map((a) => a.groupId)).toEqual([group.id, group.id]);
+    expect(
+      await prisma.marketplaceAccount.findMany({ orderBy: { id: "asc" } }),
+    ).toEqual(previous.map((a) => ({ ...a, groupId: group.id })));
+    await expect(
+      g.saveGroup(g.createGroup.parse({ name: "PROM ua" })),
+    ).rejects.toThrow(/уже есть/);
+    await g.saveGroup(
+      g.editGroup.parse({
+        name: "Prom",
+        previousName: group.name,
+        removeIds: [second.id],
+      }),
+      group.id,
+    );
+    await m.report(1, pending!.id, { token: pending!.token, value: "-15 грн" });
+    expect((await prisma.ticket.findFirstOrThrow()).title).toContain(
+      "Prom · Кабинет",
+    );
+    const rows = await prisma.marketplaceAccount.findMany({
+      orderBy: { id: "asc" },
+    });
+    expect(rows[1]!.groupId).toBeNull();
+    await expect(g.removeGroup(group.id, group.name)).rejects.toThrow();
+    await g.removeGroup(group.id, "Prom");
+    expect(
+      await prisma.marketplaceAccount.findMany({ orderBy: { id: "asc" } }),
+    ).toEqual(rows.map((a) => ({ ...a, groupId: null })));
+  });
+  it("handles an optional group in account settings without losing an in-flight check", async () => {
+    const a = await g.saveGroup({ name: "Prom", addIds: [] });
+    const b = await g.saveGroup({ name: "Rozetka", addIds: [] });
+    const row = await m.save(null, { ...dto, groupId: a.id });
+    const pending = await m.claim(1);
+    const config = {
+      ...dto,
+      revision: row.revision,
+      login: undefined,
+      password: undefined,
+      template: undefined,
+      previousGroupId: a.id,
+    };
+    await expect(
+      m.save(row.id, { ...config, groupId: 99999 }),
+    ).rejects.toThrow();
+    const changed = await m.save(row.id, { ...config, groupId: b.id });
+    expect(changed.groupId).toBe(b.id);
+    await m.report(1, row.id, { token: pending!.token, error: "LOGIN" });
+    expect((await prisma.ticket.findFirstOrThrow()).title).toContain(
+      "Rozetka · Кабинет",
+    );
+    await m.save(row.id, {
+      ...config,
+      previousGroupId: b.id,
+      revision: changed.revision,
+      groupId: null,
+    });
+    expect((await m.list()).items[0]!.groupId).toBeNull();
+    expect((await m.list()).items[0]!.history).toHaveLength(1);
+  });
+  it("rolls back a stale batch and rejects stale account edits", async () => {
+    const a = await m.save(null, dto);
+    const b = await m.save(null, dto);
+    const group = await g.saveGroup({ name: "Prom", addIds: [b.id] });
+    await expect(
+      g.saveGroup({ name: "Other", addIds: [a.id, b.id] }),
+    ).rejects.toThrow();
+    expect((await m.list()).groups).toEqual([group]);
+    expect((await m.list()).items[0]!.groupId).toBeNull();
+    await expect(
+      m.save(b.id, {
+        ...dto,
+        previousGroupId: null,
+        revision: b.revision,
+        groupId: null,
+      }),
+    ).rejects.toThrow();
+    expect(g.createGroup.safeParse({ name: "   " }).success).toBe(false);
+    expect(
+      g.editGroup.safeParse({
+        name: "Test",
+        previousName: "Prom",
+        addIds: [a.id],
+        removeIds: [a.id],
+      }).success,
+    ).toBe(false);
   });
   async function check(value: string) {
     await m.requestCheck(1);
@@ -248,8 +352,8 @@ describe.skipIf(!HAS_TEST_DB)("Независимая очередь марке�
       clicks: [".menu", ".item"],
     });
     const row = await m.save(null, { ...dto, template });
-    const oldJob = await m.claim(1,true);
-    expect(oldJob).toMatchObject({template});
+    const oldJob = await m.claim(1, true);
+    expect(oldJob).toMatchObject({ template });
     const current = await m.getScenario(row.id);
     const v = current.versions[0]!;
     expect(JSON.stringify(current)).not.toContain(dto.password);
@@ -261,7 +365,10 @@ describe.skipIf(!HAS_TEST_DB)("Независимая очередь марке�
     ]);
     expect(v.dto.popups[0]!.closeSelector).toBe(".close");
     await m.setScenario(row.id, { revision: row.revision, template: v.dto });
-    expect(await m.claim(1,true)).toMatchObject({password:dto.password,scenario:v.dto});
+    expect(await m.claim(1, true)).toMatchObject({
+      password: dto.password,
+      scenario: v.dto,
+    });
   });
 });
 it("rejects incomplete, unsafe or order-specific scenarios", async () => {

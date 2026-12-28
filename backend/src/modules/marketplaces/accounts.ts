@@ -1,3 +1,4 @@
+import { selectGroup } from "./groups";
 import { randomUUID } from "node:crypto";
 import {
   templateSchema,
@@ -29,6 +30,8 @@ export const scopes = [
 export const form = z
   .object({
     name: z.string().trim().min(1).max(100),
+    groupId: z.int().positive().nullable().optional(),
+    previousGroupId: z.int().positive().nullable().optional(),
     runnerId: z.int().positive(),
     siteKey: z.string().min(1).max(512).nullable(),
     enabled: z.boolean(),
@@ -124,11 +127,18 @@ async function choices() {
   };
 }
 function legacy(input: Prisma.JsonValue) {
-  return !!input && typeof input === "object" && !Array.isArray(input) && "loginUrl" in input;
+  return (
+    !!input &&
+    typeof input === "object" &&
+    !Array.isArray(input) &&
+    "loginUrl" in input
+  );
 }
 function present(row: MarketplaceAccount) {
   const { credentials: _secret, leaseHash: _hash, template, ...data } = row;
-  const templateVersion = legacy(template) ? 1 : (loadVersions(template)[0]?.version ?? 0);
+  const templateVersion = legacy(template)
+    ? 1
+    : (loadVersions(template)[0]?.version ?? 0);
   return {
     ...data,
     templateVersion,
@@ -136,11 +146,15 @@ function present(row: MarketplaceAccount) {
   };
 }
 export async function list() {
-  const [options, rows] = await Promise.all([
+  const [options, rows, groups] = await Promise.all([
     choices(),
     prisma.marketplaceAccount.findMany({ orderBy: { id: "asc" } }),
+    prisma.marketplaceGroup.findMany({
+      select: selectGroup,
+      orderBy: { nameKey: "asc" },
+    }),
   ]);
-  return { ...options, items: rows.map(present) };
+  return { ...options, groups, items: rows.map(present) };
 }
 const conflict = () =>
   HttpError.conflict("Кабинет изменён. Обновите страницу.");
@@ -156,11 +170,21 @@ const close = (tx: Prisma.TransactionClient, id: number, suffix = "") =>
   });
 
 export async function save(id: number | null, dto: z.infer<typeof form>) {
-  const { login, password, revision, template, ...data } = dto;
+  const { login, password, revision, template, previousGroupId, ...data } = dto;
   const prev = id
     ? await prisma.marketplaceAccount.findUnique({ where: { id } })
     : null;
   if (id && (!prev || revision !== prev.revision)) throw conflict();
+  if (prev && previousGroupId !== undefined && previousGroupId !== prev.groupId)
+    throw conflict();
+  if (
+    data.groupId != null &&
+    !(await prisma.marketplaceGroup.findUnique({
+      where: { id: data.groupId },
+      select: { id: true },
+    }))
+  )
+    throw HttpError.conflict("Группа уже удалена. Выберите другую группу.");
   const options = await choices();
   if (
     !options.runners.some((k) => k.value === String(dto.runnerId)) &&
@@ -200,25 +224,39 @@ export async function save(id: number | null, dto: z.infer<typeof form>) {
       }),
     );
   const reset = !!login || hostChanged;
+  const labelsOnly =
+    !reset &&
+    !template &&
+    prev.runnerId === data.runnerId &&
+    prev.siteKey === data.siteKey &&
+    prev.enabled === data.enabled &&
+    prev.intervalMin === data.intervalMin &&
+    (prev.threshold?.toNumber() ?? null) === data.threshold;
   return prisma.$transaction(async (tx) => {
     const updated = await tx.marketplaceAccount.updateMany({
-      where: { id: prev.id, revision },
-      data: {
-        ...data,
-        ...(template && { template }),
-        credentials,
-        ...release,
-        revision: { increment: 1 },
-        nextAt: new Date(),
-        ...(reset && {
-          balance: null,
-          balanceAt: null,
-          checkedAt: null,
-          history: [],
-          error: null,
-        }),
-        ...((reset || !data.enabled) && { level: "OK", error: null }),
+      where: {
+        id: prev.id,
+        revision,
+        ...(data.groupId !== undefined && { groupId: prev.groupId }),
       },
+      data: labelsOnly
+        ? { name: data.name, groupId: data.groupId, revision: { increment: 1 } }
+        : {
+            ...data,
+            ...(template && { template }),
+            credentials,
+            ...release,
+            revision: { increment: 1 },
+            nextAt: new Date(),
+            ...(reset && {
+              balance: null,
+              balanceAt: null,
+              checkedAt: null,
+              history: [],
+              error: null,
+            }),
+            ...((reset || !data.enabled) && { level: "OK", error: null }),
+          },
     });
     if (!updated.count) throw conflict();
     if (reset || !data.enabled) await close(tx, prev.id);
@@ -241,7 +279,10 @@ export async function remove(id: number, revision: number) {
 
 export async function requestCheck(id: number) {
   const account = await prisma.marketplaceAccount.findUnique({ where: { id } });
-  if (!account || (!legacy(account.template) && !loadVersions(account.template).length))
+  if (
+    !account ||
+    (!legacy(account.template) && !loadVersions(account.template).length)
+  )
     throw HttpError.badRequest("Сначала сохраните шаблон баланса.");
   const now = new Date();
   const r = await prisma.marketplaceAccount.updateMany({
@@ -325,7 +366,9 @@ export async function report(
       );
     const row = await tx.marketplaceAccount.findUniqueOrThrow({
       where: { id },
+      include: { group: { select: selectGroup } },
     });
+    const cabinet = row.group ? row.group.name + " · " + row.name : row.name;
     const threshold = row.threshold?.toNumber() ?? null;
     const level =
       value === null
@@ -358,7 +401,7 @@ export async function report(
             source: "BACKEND",
             severity: "HIGH",
             dedupeKey: prefix(id) + "error",
-            title: "Не удалось проверить баланс · " + row.name,
+            title: "Не удалось проверить баланс · " + cabinet,
             massage: error,
           },
         });
@@ -376,7 +419,7 @@ export async function report(
               title:
                 (negative ? "Отрицательный баланс" : "Низкий баланс") +
                 " · " +
-                row.name,
+                cabinet,
               massage:
                 "Баланс маркетплейса " +
                 money(value) +

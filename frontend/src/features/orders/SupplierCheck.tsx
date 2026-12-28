@@ -24,26 +24,41 @@ export function SupplierCheck({ order: o }: { order: Order }) {
   const check = useMutation({
     mutationFn: () => ordersApi.supplierCheck(o.id),
     onSettled: refresh,
-    onSuccess: r =>
-      r.queued ? notify.info('Проверка поставлена в очередь исполнителя') : notify.success('Получен ответ поставщика')
+    onSuccess: ({ queued, state }) => {
+      if (queued || !state) return notify.info('Проверка поставлена в очередь исполнителя');
+      const status = state.supplierStatusCheckError || state.supplierStatus || 'Статус не получен';
+      const ttn = state.supplierCanceledAt
+        ? 'Отменён поставщиком'
+        : state.supplierTtnSeen
+          ? 'ТТН ' + state.supplierTtnSeen
+          : 'ТТН не получена';
+      notify.info(status + ' · ' + ttn, 'Ответ поставщика');
+    }
   });
   const opts = o.supplierCheck;
   if (!opts) return null;
   const label = opts.ttn && opts.status ? 'Проверить ТТН и статус' : opts.ttn ? 'Проверить ТТН' : 'Проверить статус';
+  if (!opts.ttn && !opts.status) return null;
+  return (
+    <Button
+      variant="light"
+      size="sm"
+      leftSection={<IconRefresh size={15} />}
+      loading={check.isPending}
+      disabled={!!pending(o) || cancelling(o)}
+      onClick={() => check.mutate()}
+    >
+      {opts.busy ? 'Выполняется проверка' : pending(o) ? 'В очереди исполнителя' : label}
+    </Button>
+  );
+}
+
+export function SupplierCheckDetails({ order: o }: { order: Order }) {
+  const opts = o.supplierCheck;
+  if (!opts && !o.supplierTtnCheckedAt && !o.supplierStatusCheckedAt) return null;
   return (
     <Stack mb="md" gap={5}>
-      {opts.ttn || opts.status ? (
-        <Button
-          variant="light"
-          size="sm"
-          leftSection={<IconRefresh size={15} />}
-          loading={check.isPending}
-          disabled={!!pending(o) || cancelling(o)}
-          onClick={() => check.mutate()}
-        >
-          {opts.busy ? 'Выполняется проверка' : pending(o) ? 'В очереди исполнителя' : label}
-        </Button>
-      ) : (
+      {opts && !opts.ttn && !opts.status && (
         <Text size="sm" c="dimmed">
           Для ручной проверки настройте API или шаблоны мониторинга поставщика.
         </Text>

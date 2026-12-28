@@ -1,3 +1,7 @@
+import { bulkSchema, runBulk } from './bulk';
+import { orderSelection } from './order-totals';
+import { prisma } from '@/lib/prisma';
+import type { ListOrdersQuery } from './orders.schema';
 import {confirmInput,confirmTtn,requestSupplierCheck} from './supplier-review';
 import { HttpError } from '@/shared/errors/http-error';
 import { manualAction, manualChange } from './manual-actions';
@@ -35,6 +39,13 @@ const panel = authenticate({ allow: ['user'] });
 // Чтение (панель и BAS)
 ordersRouter.get('/', read, validate({ query: listOrdersQuerySchema }), c.list);
 ordersRouter.get('/stats', read, c.stats);
+ordersRouter.get('/selection', panel, validate({ query: listOrdersQuerySchema }), async (req, res) => {
+  res.set('Cache-Control','no-store').json(await orderSelection(prisma,req.validated.query as ListOrdersQuery));
+});
+ordersRouter.post('/bulk', panel, validate({ body: bulkSchema }), async (req, res) => {
+  if (req.auth?.type !== 'user') throw HttpError.forbidden();
+  res.json(await runBulk(req.validated.body as z.infer<typeof bulkSchema>, req.auth));
+});
 ordersRouter.get('/crm/:crmId', read, validate({ params: crmIdParamsSchema, query: getOrderQuerySchema }), c.getByCrmId);
 ordersRouter.get('/:id', read, validate({ params: itemIdParamsSchema, query: getOrderQuerySchema }), c.getById);
 // Скриншоты BAS по заданию (ссылки подписанные, только панели)
@@ -102,7 +113,13 @@ ordersRouter.post('/:id/buyer-check/skip', panel, validate({ params: itemIdParam
 ordersRouter.patch('/:id/call', panel, validate({ params: itemIdParamsSchema, body: callSchema }), c.setCall);
 
 ordersRouter.post('/:id/supplier-check', panel, validate({params:itemIdParamsSchema}), async(req,res)=>{
-  res.json(await requestSupplierCheck((req.validated.params as ItemIdParams).id));
+  const { id } = req.validated.params as ItemIdParams;
+  const result = await requestSupplierCheck(id);
+  if(result.queued){res.json(result);return;}
+  const state = await prisma.order.findUnique({where:{id},select:{
+    supplierStatus:true,supplierTtnSeen:true,supplierStatusCheckError:true,supplierCanceledAt:true
+  }});
+  res.json({...result,state});
 });
 ordersRouter.post('/:id/confirm-supplier-ttn', authenticate({allow:['user'],roles:['ADMIN']}),validate({params:itemIdParamsSchema,body:confirmInput}),async(req,res)=>{
   if(req.auth?.type!=='user')throw HttpError.forbidden();

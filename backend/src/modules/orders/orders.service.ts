@@ -14,7 +14,7 @@ import type { TaskStatus, TtnMode, UserRole } from '@/generated/prisma/enums';
 import { dependsOnTtn, policyForSupplierId } from './ttn-policy';
 import { decryptJson, decryptOpt } from '@/lib/crypto';
 import { prisma } from '@/lib/prisma';
-import { orderPage } from './order-totals';
+import { orderPage, ttnChangeStates } from './order-totals';
 import * as crm from '@/modules/crm/crm-writeback.service';
 import * as settings from '@/modules/settings/settings.service';
 import * as files from '@/modules/files/files.service';
@@ -170,12 +170,13 @@ function lockOwner(auth: AuthContext | undefined) {
 
 export async function list(q: ListOrdersQuery, auth?: AuthContext) {
   // Итоги и строки одной страницы читаем в одном снимке, даже когда исполнитель меняет статус.
-  const { items, total, totals } = await prisma.$transaction(async tx => {
+  const { items, total, totals, changes } = await prisma.$transaction(async tx => {
     const { ids, total, totals } = await orderPage(tx, q);
     const items = await tx.order.findMany({
       where: { id: { in: ids } }, include, orderBy: [{ createdAt: 'desc' }, { id: 'desc' }]
     });
-    return { items, total, totals };
+    const changes = await ttnChangeStates(tx, items.filter(o=>o.supplierTtnReview || o.supplierTtnAccepted).map(o=>o.id));
+    return { items, total, totals, changes };
   }, { isolationLevel: 'RepeatableRead' });
 
   return {
@@ -184,7 +185,7 @@ export async function list(q: ListOrdersQuery, auth?: AuthContext) {
       // Цвет статуса у поставщика - одним запросом на страницу
       const ids = items.filter(o => o.taskStatus === 'NEW' && o.supplier?.trackBalance && o.supplier.paymentMode === 'BALANCE').map(o => o.id);
       const [colors, waits, index] = await Promise.all([supplierStatuses.colorsFor(items), funds.waiting(ids), statusIndex()]);
-      return Promise.all(items.map(async o => ({ ...(await present(o, q.includeRaw, false, auth, waits)), ...displayStatus(o, index), supplierStatusColor: colors.get(o.id) ?? null })));
+      return Promise.all(items.map(async o => ({ ...(await present(o, q.includeRaw, false, auth, waits)), ...displayStatus(o, index), ttnChange:changes.get(o.id)??'NONE', supplierStatusColor: colors.get(o.id) ?? null })));
     })(),
     total,
     page: q.page,
@@ -861,13 +862,15 @@ const LOCKED_STATUSES: TaskStatus[] = ['PROCESSING'];
 /** Кто меняет задание из панели/бота: от роли зависит право на повтор с force */
 export type OrderActor = { role: UserRole };
 
-export async function update(id: number, dto: UpdateOrderDto, actor?: OrderActor) {
+export async function update(id: number, dto: UpdateOrderDto, actor?: OrderActor, expectedVersion?: Date) {
   // Повтор с риском второго заказа у поставщика - только администратор
   if (dto.force === true && actor?.role !== 'ADMIN') {
     throw HttpError.forbidden('Повтор с созданием второго заказа доступен только администратору');
   }
   const order = await findOrThrow(id);
 
+  if (expectedVersion && order.updatedAt.getTime() !== expectedVersion.getTime())
+    throw HttpError.conflict('После выбора задание изменилось. Выберите его заново.');
   if (dto.taskStatus === 'NEW' && order.refusedAt) throw HttpError.conflict('Покупатель отказался. Повтор запрещён.');
   if (dto.taskStatus === 'NEW' && (order.supplierOrderId || order.placedAt) && !dto.force) {
     throw HttpError.conflict(
@@ -903,7 +906,9 @@ export async function update(id: number, dto: UpdateOrderDto, actor?: OrderActor
 
   await prisma.$transaction(async tx => {
     // После проверки риска дубля не допускаем смены попытки или ТТН до записи.
-    const snapshot = {
+    const snapshot: Prisma.OrderWhereInput = {
+      ...(expectedVersion && { updatedAt: expectedVersion, crmStatusId: order.crmStatusId, checkToken: null,
+        NOT: { cancellation: { state: { in: ['PENDING','CLAIMED','AUTHORIZED'] } } } }),
       id, taskStatus: order.taskStatus, placedAt: order.placedAt, supplierOrderId: order.supplierOrderId,
       placementUncertain: order.placementUncertain, deliveryNumber: order.deliveryNumber, supplierId: order.supplierId,
       attempts: order.attempts, retryAt: order.retryAt, refusedAt: order.refusedAt

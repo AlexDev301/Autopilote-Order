@@ -159,7 +159,9 @@ export interface OrderItem {
 export type FulfillmentSource = 'SUPPLIER' | 'OWN_STOCK';
 
 export type SupplierTtnReview = { reason?:string; automatic?:boolean; from:string|null; to:string; at:ISODate; carrier:string };
+export type TtnChange = 'REVIEW'|'PENDING'|'MANUAL'|'AUTO'|'NEW'|'NONE';
 export interface Order {
+  ttnChange?:TtnChange;
   supplierCheck?:{api:boolean;ttn:boolean;status:boolean;busy:boolean}|null;
   supplierTtnCheckedAt?:ISODate|null;
   supplierStatusCheckedAt?:ISODate|null;
@@ -323,6 +325,7 @@ export interface OrderTotals {
 }
 
 export interface OrdersQuery {
+  ttnChange?:TtnChange|'ANY';
   includeTotals?: boolean;
   deliveryMethodIds?: number[];
   paymentMethodIds?: number[];

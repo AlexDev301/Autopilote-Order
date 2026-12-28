@@ -20,7 +20,9 @@ export const TASK_STATUSES = [
 const filterIds = z.string().max(1200).transform(v => v.split(','))
     .pipe(z.array(z.coerce.number<string>().int().positive().max(2147483647)).min(1).max(100)).optional();
 
+export const ttnChanges = ['REVIEW','PENDING','MANUAL','AUTO','NEW','NONE'] as const;
 export const listOrdersQuerySchema = z.object({
+  ttnChange: z.enum(['ANY', ...ttnChanges]).optional(),
   // Можно несколько через запятую: ?taskStatus=NEW,FAILED
   taskStatus: z
     .string()

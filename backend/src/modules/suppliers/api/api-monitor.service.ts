@@ -36,10 +36,11 @@ type Claimed = { id: number; supplier_order_id: string; check_token: string; pla
  * (атомарно, FOR UPDATE SKIP LOCKED: два экземпляра сервиса не проверят один заказ дважды).
  * force - без учёта времени следующей проверки («Проверить сейчас» в панели); exclude - уже проверенные в этом проходе.
  */
-async function claimBatch(supplierId: number, limit: number, force: boolean, exclude: number[], orderId?: number) {
+async function claimBatch(supplierId: number, limit: number, force: boolean, exclude: number[], selectionIds?: number[]) {
   const token = randomUUID();
-  const selection = orderId
-    ? Prisma.sql`o.id=${orderId} AND o.placed_at IS NOT NULL AND o.task_status IN ('WAITING_TTN','TTN_RECEIVED','COMPLETED','FAILED')`
+  if (selectionIds && !selectionIds.length) return [];
+  const selection = selectionIds
+    ? Prisma.sql`o.id IN (${Prisma.join(selectionIds)}) AND o.placed_at IS NOT NULL AND o.task_status IN ('WAITING_TTN','TTN_RECEIVED','COMPLETED','FAILED')`
     : Prisma.sql`(${TTN_DUE(force)} OR ${STATUS_DUE(force)})`;
   const notIn = exclude.length ? Prisma.sql`AND o.id NOT IN (${Prisma.join(exclude)})` : Prisma.empty;
   return prisma.$queryRaw<Claimed[]>`
@@ -104,7 +105,7 @@ async function recordOk(supplierId: number) {
 /** Проверить заказы одного поставщика через его API */
 export async function runSupplier(
   supplierId: number,
-  opts: { force?: boolean; orderId?: number } = {}
+  opts: { force?: boolean; orderId?: number; orderIds?: number[]; verifiedIds?: Set<number> } = {}
 ): Promise<SupplierRunResult> {
   const result: SupplierRunResult = {
     supplierId,
@@ -131,12 +132,13 @@ export async function runSupplier(
   const done: number[] = [];
 
   for (let i = 0; i < MAX_BATCHES; i++) {
-    const batch = await claimBatch(supplier.id, adapter.maxBatch, Boolean(opts.force), done, opts.orderId);
+    const batch = await claimBatch(supplier.id, adapter.maxBatch, Boolean(opts.force), done, opts.orderId ? [opts.orderId] : opts.orderIds);
     if (!batch.length) break;
     done.push(...batch.map((b) => b.id));
     const verified = new Set<number>();
     try {
       const ok = await checkBatch(supplier, adapter, token, batch, result, verified);
+      for (const id of verified) opts.verifiedIds?.add(id);
       if (!ok || opts.orderId) break;
     } finally {
       // Не позволяем подтвердить предыдущее предложение после недостоверного ответа.

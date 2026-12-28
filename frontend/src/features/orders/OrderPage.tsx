@@ -1,4 +1,4 @@
-import { SupplierCheck, SupplierTtnAlert, SupplierTtnHistory } from './SupplierCheck';
+import { SupplierCheck, SupplierCheckDetails, SupplierTtnAlert, SupplierTtnHistory } from './SupplierCheck';
 import {
   Alert,
   Anchor,
@@ -151,6 +151,7 @@ function OrderView({ order }: { order: Order }) {
           </Text>
         </div>
         <Group gap="xs">
+          <SupplierCheck order={order} />
           {!order.refusedAt && !order.crmRefusal && order.taskStatus === 'FAILED' && order.failReason === 'TTN_TIMEOUT' && (
             <Button leftSection={<IconHourglass size={16} />} onClick={() => orderModals.ttnWait(order)}>
               Снова ждать ТТН
@@ -487,7 +488,7 @@ function OrderView({ order }: { order: Order }) {
               <Title order={3} mb="md">
                 Поставщик
               </Title>
-              <SupplierCheck order={order} />
+              <SupplierCheckDetails order={order} />
               <InfoGrid
                 cols={1}
                 items={[

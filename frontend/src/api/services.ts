@@ -126,18 +126,30 @@ export type ManualChange = {updatedAt: string} & (
   {action:'REFUSAL';shipment:'BEFORE'|'AFTER'|'UNKNOWN';crmStatusId?:number}
 );
 
-export const ordersApi = {
-  manual: (id:number,dto:ManualChange) => http.post<{crmQueued:boolean;cancellationQueued:boolean;stopped:boolean}>(`/orders/${id}/manual`,dto).then(r=>r.data),
-  list: (q: OrdersQuery) =>
-    http
-      .get<Paginated<Order> & { totals?: OrderTotals }>('/orders', {
-        params: cleanParams({
+const orderParams = (q:OrdersQuery) => cleanParams({
           ...q,
           supplierStatusIds: q.supplierStatusIds?.join(','),
           deliveryMethodIds: q.deliveryMethodIds?.join(','),
           paymentMethodIds: q.paymentMethodIds?.join(','),
           taskStatus: q.taskStatus?.join(',')
-        })
+        });
+
+export type OrderSelection = Pick<Order,'id'|'originalId'|'taskStatus'|'supplierId'|'updatedAt'> & {
+  supplierTtnReview?: {from:string|null;to:string;at:string}|null;
+};
+export type BulkAction = 'CHECK'|'CRM'|'STOCK'|'RETRY'|'CANCEL'|'COMPLETED'|'FAILED'|'CONFIRM';
+export type BulkResult = {id:number;state:'ok'|'queued'|'skip'|'error';message:string};
+export const ordersApi = {
+  selection:(q:OrdersQuery)=>http.get<OrderSelection[]>('/orders/selection',{params:orderParams(q)}).then(r=>r.data),
+  bulk:(action:BulkAction,rows:OrderSelection[])=>http.post<BulkResult[]>('/orders/bulk',{
+    action,rows:rows.map(({id,updatedAt,supplierTtnReview:r})=>({id,updatedAt,
+      ...(action==='CONFIRM'&&r&&{review:{from:r.from,to:r.to,at:r.at}})}))
+  },{timeout:120000}).then(r=>r.data),
+  manual: (id:number,dto:ManualChange) => http.post<{crmQueued:boolean;cancellationQueued:boolean;stopped:boolean}>(`/orders/${id}/manual`,dto).then(r=>r.data),
+  list: (q: OrdersQuery) =>
+    http
+      .get<Paginated<Order> & { totals?: OrderTotals }>('/orders', {
+        params: orderParams(q)
       })
       .then(r => r.data),
   stats: () => http.get<OrderStats>('/orders/stats').then(r => r.data),
@@ -161,7 +173,7 @@ export const ordersApi = {
     ).then(r => r.data),
   /** Товар есть на нашем складе: отправка от поставщика (BAS) или со своего склада */
   decide: (id: number, dto: DecisionDto) => http.post<Order>(`/orders/${id}/decision`, dto).then(r => r.data),
-  supplierCheck:(id:number)=>http.post<{queued:boolean;ttn:boolean;status:boolean}>(`/orders/${id}/supplier-check`).then(r=>r.data),
+  supplierCheck:(id:number)=>http.post<{queued:boolean;ttn:boolean;status:boolean;state?:Pick<Order,'supplierStatus'|'supplierTtnSeen'|'supplierStatusCheckError'|'supplierCanceledAt'>}>(`/orders/${id}/supplier-check`).then(r=>r.data),
   confirmSupplierTtn:(id:number,dto:{from:string|null;to:string;at:string})=>http.post(`/orders/${id}/confirm-supplier-ttn`,dto),
   recheckStock: (id: number) => http.post<Order>(`/orders/${id}/stock-check`).then(r => r.data),
   skipStockCheck: (id: number) => http.post<Order>(`/orders/${id}/stock-check/skip`).then(r => r.data),

@@ -4,12 +4,36 @@ import { blindIndex } from '@/lib/crypto';
 import { normalizePhone } from '@/modules/crm/salesdrive/salesdrive.mapper';
 import { isActive as buyerCheckActive } from '@/modules/blackbox/buyer-check.service';
 import { BUSY, COST, FRESH, QUEUED, REQUIRES_BALANCE, TRACKED } from '@/modules/suppliers/balance-gate';
-import type { ListOrdersQuery } from './orders.schema';
+import type { ListOrdersQuery, ttnChanges } from './orders.schema';
+
+// Новое расхождение имеет приоритет над предыдущей принятой заменой.
+// Первый номер без прежней ТТН не считаем заменой.
+const changeState = Prisma.sql`CASE
+  WHEN orders.supplier_ttn_review IS NOT NULL THEN CASE
+    WHEN NULLIF(orders.supplier_ttn_review->>'from','') IS NULL THEN 'NEW'
+    WHEN orders.supplier_ttn_review->>'autoId' IS NOT NULL AND EXISTS (
+      SELECT 1 FROM crm_outbox b WHERE b.order_id=orders.id AND b.kind='TTN:auto'
+        AND b.status='PENDING' AND b.id::text=orders.supplier_ttn_review->>'autoId'
+    ) THEN 'PENDING'
+    ELSE 'REVIEW' END
+  WHEN NULLIF(orders.supplier_ttn_accepted->>'from','') IS NULL THEN 'NONE'
+  WHEN orders.supplier_ttn_accepted->>'automatic'='true' THEN 'AUTO'
+  ELSE 'MANUAL' END`;
+
+export async function ttnChangeStates(tx:Prisma.TransactionClient,ids:number[]) {
+  if(!ids.length)return new Map<number,(typeof ttnChanges)[number]>();
+  const rows=await tx.$queryRaw<{id:number;state:(typeof ttnChanges)[number]}[]>`
+    SELECT id, ${changeState} AS state FROM orders WHERE id IN (${Prisma.join(ids)})`;
+  return new Map(rows.map(row=>[row.id,row.state]));
+}
 
 // Общий предикат для номеров страницы и итогов. Ни фильтры, ни искомый текст
 // не интерполируются в SQL как фрагменты запроса.
 async function filter(q: ListOrdersQuery) {
   const clauses: Prisma.Sql[] = [];
+  if(q.ttnChange)clauses.push(q.ttnChange==='ANY'
+    ? Prisma.sql`${changeState} IN ('REVIEW','PENDING','MANUAL','AUTO')`
+    : Prisma.sql`${changeState} = ${q.ttnChange}`);
   if (q.taskStatus?.length) {
     const statuses = q.taskStatus.filter(v => v !== 'WAITING_TOP_UP' && v !== 'REFUSED');
     const choices: Prisma.Sql[] = [];
@@ -115,4 +139,17 @@ export async function orderPage(tx: Prisma.TransactionClient, q: ListOrdersQuery
       ORDER BY orders.created_at DESC, orders.id DESC LIMIT ${q.limit} OFFSET ${(q.page - 1) * q.limit}
     ) AS ids FROM (${totals}) aggregate`;
   return { ids, total, totals: q.includeTotals ? amounts : undefined };
+}
+
+// Снимок всех страниц под теми же фильтрами. Не загружаем контакты, товары или исходный ответ CRM.
+export async function orderSelection(db: Prisma.TransactionClient, q: ListOrdersQuery) {
+  const where = await filter(q);
+  return db.$queryRaw`
+    SELECT orders.id, original_id AS "originalId", updated_at AS "updatedAt",
+           task_status::text AS "taskStatus", supplier_id AS "supplierId",
+           CASE WHEN supplier_ttn_review IS NOT NULL AND ${changeState} <> 'PENDING' THEN jsonb_build_object(
+             'from', supplier_ttn_review->'from', 'to', supplier_ttn_review->'to', 'at', supplier_ttn_review->'at'
+           ) END AS "supplierTtnReview"
+      FROM orders WHERE ${where}
+     ORDER BY orders.created_at DESC, orders.id DESC`;
 }

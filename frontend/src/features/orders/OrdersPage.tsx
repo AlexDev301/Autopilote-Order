@@ -41,6 +41,7 @@ import { PAGE_SIZES, useUrlParams } from '@/lib/use-url-params';
 import { useSupplierOptions } from '../suppliers/hooks';
 
 import { CrmLabel, RefusalBadge } from './OrderStatus';
+import { useBulkOrders } from './useBulkOrders';
 import { OrderTotals } from './OrderTotals';
 
 const numberList = (value?: string) =>
@@ -55,6 +56,7 @@ const methodOptions = (items: DictionaryItem[] = []) =>
   }));
 
 const fields = [
+  'ttnChange',
   'deliveryMethodIds',
   'paymentMethodIds',
   'supplierStatusIds',
@@ -83,6 +85,7 @@ export default function OrdersPage() {
 
   const query: OrdersQuery = {
     includeTotals: showTotals,
+    ttnChange: url.get('ttnChange') as OrdersQuery['ttnChange'],
     taskStatus: url.get('taskStatus')?.split(',').filter(Boolean) as OrdersQuery['taskStatus'],
     supplierId: url.getNumber('supplierId'),
     supplierStatusIds: numberList(url.get('supplierStatusIds')),
@@ -140,7 +143,10 @@ export default function OrdersPage() {
   const [search, setSearch] = useState(query.search ?? '');
   const pushSearch = useDebouncedCallback((v: string) => url.set({ search: v.trim() }), 400);
 
+  const bulk = useBulkOrders(query,orders.data?.items??[],orders.data?.total??0,
+    orders.isPlaceholderData || search.trim()!==(query.search??''));
   const hasFilters = Boolean(
+    query.ttnChange ||
     search.trim() ||
     query.deliveryMethodIds?.length ||
     query.paymentMethodIds?.length ||
@@ -157,6 +163,7 @@ export default function OrdersPage() {
     pushSearch.cancel();
     setSearch('');
     url.set({
+      ttnChange: null,
       paymentMethodIds: null,
       deliveryMethodIds: null,
       taskStatus: null,
@@ -240,6 +247,7 @@ export default function OrdersPage() {
     />
   );
   const extraCount = [
+    query.ttnChange,
     query.deliveryMethodIds?.length,
     query.paymentMethodIds?.length,
     width < 445 && query.taskStatus?.length,
@@ -332,6 +340,22 @@ export default function OrdersPage() {
 
       <Drawer opened={opened} onClose={closeFilters} title="Дополнительные фильтры" position="right" size="sm">
         <Stack>
+          <Select
+            label="Смена ТТН"
+            placeholder="Все заявки"
+            value={query.ttnChange ?? null}
+            onChange={v => url.set({ ttnChange:v })}
+            clearable
+            data={[
+              {value:'ANY',label:'Все смены ТТН'},
+              {value:'REVIEW',label:'Ожидает подтверждения'},
+              {value:'PENDING',label:'Автозамена в очереди'},
+              {value:'MANUAL',label:'Заменена вручную'},
+              {value:'AUTO',label:'Заменена автоматически'},
+              {value:'NEW',label:'Новая ТТН без прежнего номера'},
+              {value:'NONE',label:'Без смены ТТН'}
+            ]}
+          />
           <MultiSelect
             {...methodDropdown('delivery')}
             label="Способ доставки"
@@ -372,6 +396,7 @@ export default function OrdersPage() {
         </Stack>
       </Drawer>
 
+      {bulk.dialog}
       {orders.isError ? (
         <QueryError error={orders.error} onRetry={() => void orders.refetch()} />
       ) : (
@@ -382,6 +407,7 @@ export default function OrdersPage() {
               count={orders.isPlaceholderData ? undefined : orders.data?.total}
             />
           )}
+          {bulk.toolbar}
           <DataTable<Order>
             minHeight={280}
             highlightOnHover
@@ -402,6 +428,7 @@ export default function OrdersPage() {
             onRowClick={({ record }) => navigate(`/orders/${record.id}`)}
             rowStyle={() => ({ cursor: 'pointer' })}
             columns={[
+              bulk.column,
               {
                 accessor: 'originalId',
                 title: 'Заявка CRM',
@@ -445,14 +472,14 @@ export default function OrdersPage() {
                         </Tooltip>
                       )}
                     </Group>
-                    {!o.supplierTtnReview && o.supplierTtnAccepted?.automatic && (
+                    {!o.supplierTtnReview && o.supplierTtnAccepted?.from && (
                       <Tooltip label={o.supplierTtnAccepted.from + ' → ' + o.supplierTtnAccepted.to} withArrow>
-                        <Badge size="sm" color="blue">ТТН заменена автоматически</Badge>
+                        <Badge size="sm" color="blue">{o.supplierTtnAccepted.automatic ? 'ТТН заменена автоматически' : 'ТТН заменена вручную'}</Badge>
                       </Tooltip>
                     )}
                     {o.supplierTtnReview && (
                       <Tooltip label={(o.supplierTtnReview.from || 'Нет номера') + ' → ' + o.supplierTtnReview.to} withArrow>
-                        <Badge size="sm" color="orange" variant="filled">{o.supplierTtnReview.from ? 'ТТН изменена' : 'Новая ТТН'}</Badge>
+                        <Badge size="sm" color="orange" variant="filled">{o.ttnChange === 'PENDING' ? 'Автозамена в очереди' : o.supplierTtnReview.from ? 'ТТН изменена' : 'Новая ТТН'}</Badge>
                       </Tooltip>
                     )}
                     {o.failReason && (

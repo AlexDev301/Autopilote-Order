@@ -35,12 +35,13 @@ function extractIssues(error: unknown): ValidationIssue[] {
 }
 
 interface Props {
-  supplierId: number;
+  supplierId?: number;
+  balance?: { starter: SaveTemplateDto; save: (dto: SaveTemplateDto) => Promise<void> };
   supplierName: string;
-  variant: TemplateSlot;
+  variant?: TemplateSlot;
   /** Текущий активный шаблон варианта (null - варианта ещё нет) */
   initial: SaveTemplateDto | null;
-  overview: TemplateVariantsOverview;
+  overview?: TemplateVariantsOverview;
   /** Несохранённый текст (переживает переключение вкладок; сюда же кладёт шаблон ИИ-помощник) */
   draftText?: string | null;
   /** Откуда черновик (напр. «ИИ-помощник») - покажем предупреждение проверить перед сохранением */
@@ -55,8 +56,9 @@ interface Props {
  */
 export function TemplateEditor({
   supplierId,
+  balance,
   supplierName,
-  variant,
+  variant = 'ALWAYS',
   initial,
   overview,
   draftText,
@@ -69,8 +71,8 @@ export function TemplateEditor({
   const isNew = initial === null;
 
   const baseJson = useMemo(
-    () => toJson(initial ?? emptyTemplate(variant, supplierName)),
-    [initial, variant, supplierName]
+    () => toJson(initial ?? balance?.starter ?? emptyTemplate(variant, supplierName)),
+    [initial, balance?.starter, variant, supplierName]
   );
   const [text, setText] = useState(draftText ?? baseJson);
   const [parseError, setParseError] = useState<string | null>(null);
@@ -109,25 +111,34 @@ export function TemplateEditor({
   }, [blocker]);
 
   const save = useMutation({
-    mutationFn: (dto: SaveTemplateDto) => templatesApi.save(supplierId, variant, dto),
+    mutationFn: async (dto: SaveTemplateDto) => {
+      if (balance) return balance.save(dto);
+      if (supplierId === undefined) throw new Error('Поставщик не выбран');
+      return templatesApi.save(supplierId, variant, dto);
+    },
     onSuccess: data => {
+      if (!data || supplierId === undefined) return;
       queryClient.setQueryData(qk.suppliers.template(supplierId, variant), data);
       // Обзор вариантов, версии и чек-лист зависят от нового шаблона
       void queryClient.invalidateQueries({ queryKey: qk.suppliers.templates(supplierId) });
       void queryClient.invalidateQueries({ queryKey: qk.settings.checklist });
       void queryClient.invalidateQueries({ queryKey: qk.orders.all });
     },
-    meta: { successMessage: `Шаблон «${TEMPLATE_VARIANT[variant].label}» сохранён как новая версия`, silentError: true }
+    meta: {
+      successMessage: balance
+        ? 'Версия шаблона баланса сохранена'
+        : `Шаблон «${TEMPLATE_VARIANT[variant].label}» сохранён как новая версия`,
+      silentError: true
+    }
   });
   const issues = extractIssues(save.error);
 
   // Новый вариант можно начать с копии другого - обычно сценарии отличаются парой страниц
   // Шаблон мониторинга копировать из шаблонов оформления нет смысла - там другие страницы
-  const copySources = isMonitorSlot(variant)
-    ? []
-    : overview.variants.filter(v => v.template && v.appliesTo !== variant);
+  const copySources =
+    !overview || isMonitorSlot(variant) ? [] : overview.variants.filter(v => v.template && v.appliesTo !== variant);
   const startFrom = async (source: string | null) => {
-    if (!source) return;
+    if (!source || supplierId === undefined) return;
     let dto: SaveTemplateDto = emptyTemplate(variant, supplierName);
     if (source === 'example') {
       dto = { ...TEMPLATE_EXAMPLE, name: `${supplierName} · ${TEMPLATE_VARIANT[variant].label}` };
@@ -167,7 +178,7 @@ export function TemplateEditor({
           сохранения исполнитель работает по прежней версии.
         </Alert>
       )}
-      {isNew && (
+      {isNew && !balance && (
         <Alert variant="light" color="gray" title={`Шаблона «${TEMPLATE_VARIANT[variant].label}» ещё нет`}>
           <Stack gap="xs">
             <Text size="sm">
@@ -211,7 +222,7 @@ export function TemplateEditor({
           )}
         </Alert>
       )}
-      {!isMonitorSlot(variant) && (
+      {!balance && !isMonitorSlot(variant) && (
         <Switch
           label="Требуется оплата с баланса"
           description={
@@ -242,9 +253,11 @@ export function TemplateEditor({
       />
       <Group justify="space-between">
         <Text size="xs" c="dimmed">
-          {isAdmin
-            ? 'Каждое сохранение - новая версия этого варианта; предыдущую можно вернуть во вкладке «Версии».'
-            : 'Редактировать может только администратор.'}
+          {balance
+            ? 'Каждое сохранение создаёт новую версию. Хранятся последние 20 версий.'
+            : isAdmin
+              ? 'Каждое сохранение - новая версия этого варианта; предыдущую можно вернуть во вкладке «Версии».'
+              : 'Редактировать может только администратор.'}
         </Text>
         <Group gap="xs" ml="auto">
           <CopyJsonButton value={text} label="Копировать" size="sm" variant="default" />

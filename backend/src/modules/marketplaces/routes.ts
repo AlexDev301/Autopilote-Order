@@ -1,3 +1,4 @@
+import { saveScenario } from "./templates";
 import { Router } from "express";
 import { z } from "zod";
 import { authenticate } from "@/shared/middlewares/authenticate";
@@ -75,7 +76,10 @@ marketsRouter.post(
   },
 );
 marketsRouter.post("/claim", runner, async (req, res) => {
-  const job = await accounts.claim((req.auth as ApiKeyAuth).apiKeyId);
+  const job = await accounts.claim(
+    (req.auth as ApiKeyAuth).apiKeyId,
+    req.body?.supportsTemplates === true,
+  );
   if (!job) {
     res.status(204).end();
     return;
@@ -92,6 +96,30 @@ marketsRouter.post(
         (req.auth as ApiKeyAuth).apiKeyId,
         (req.validated.params as ItemIdParams).id,
         req.validated.body as z.infer<typeof accounts.resultSchema>,
+      ),
+    );
+  },
+);
+
+marketsRouter.get(
+  "/:id/template",
+  admin,
+  validate({ params }),
+  async (req, res) => {
+    res.json(
+      await accounts.getScenario((req.validated.params as ItemIdParams).id),
+    );
+  },
+);
+marketsRouter.put(
+  "/:id/template",
+  admin,
+  validate({ params, body: saveScenario }),
+  async (req, res) => {
+    res.json(
+      await accounts.setScenario(
+        (req.validated.params as ItemIdParams).id,
+        req.validated.body as z.infer<typeof saveScenario>,
       ),
     );
   },

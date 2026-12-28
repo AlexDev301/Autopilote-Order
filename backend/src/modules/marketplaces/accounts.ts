@@ -1,5 +1,13 @@
 import { randomUUID } from "node:crypto";
-import { isIP } from "node:net";
+import {
+  templateSchema,
+  scenario,
+  loadVersions,
+  domains,
+  saveScenario,
+  packed,
+} from "./templates";
+export { templateSchema } from "./templates";
 import { z } from "zod";
 import { prisma } from "@/lib/prisma";
 import { decryptJson, encryptJson, sha256 } from "@/lib/crypto";
@@ -18,44 +26,6 @@ export const scopes = [
   "suppliers:credentials",
   "suppliers:read",
 ] as const;
-const url = z
-  .string()
-  .trim()
-  .max(2048)
-  .refine((value) => {
-    try {
-      const u = new URL(value);
-      return (
-        u.protocol === "https:" &&
-        !u.username &&
-        !u.password &&
-        !u.port &&
-        !isIP(u.hostname) &&
-        /^[a-z0-9.-]+\.[a-z]{2,}$/i.test(u.hostname) &&
-        !/\.(local|localhost|internal|lan|home|invalid)$/i.test(u.hostname)
-      );
-    } catch {
-      return false;
-    }
-  }, "Укажите HTTPS-адрес публичного сайта");
-const selector = z.string().trim().min(1).max(512);
-const extra = z.string().trim().max(512).default("");
-export const templateSchema = z
-  .object({
-    loginUrl: url,
-    openSelector: extra,
-    loginSelector: selector,
-    nextSelector: extra,
-    passwordSelector: selector,
-    submitSelector: selector,
-    successSelector: selector,
-    balanceUrl: url,
-    dismissSelector: extra,
-    clicks: z.array(selector).max(8).default([]),
-    waitMs: z.int().min(0).max(30000).default(3000),
-    balanceSelector: selector,
-  })
-  .strict();
 export const form = z
   .object({
     name: z.string().trim().min(1).max(100),
@@ -69,7 +39,7 @@ export const form = z
       .multipleOf(0.01)
       .nullable(),
     intervalMin: z.int().min(1).max(10080),
-    template: templateSchema,
+    template: templateSchema.optional(),
     login: z.string().trim().min(1).max(320).optional(),
     password: z.string().min(1).max(1024).optional(),
     revision: z.int().positive().optional(),
@@ -153,9 +123,17 @@ async function choices() {
       .map((k) => ({ value: String(k.id), label: k.name + " · " + k.prefix })),
   };
 }
+function legacy(input: Prisma.JsonValue) {
+  return !!input && typeof input === "object" && !Array.isArray(input) && "loginUrl" in input;
+}
 function present(row: MarketplaceAccount) {
-  const { credentials: _secret, leaseHash: _hash, ...data } = row;
-  return { ...data, checking: !!row.leaseUntil && row.leaseUntil > new Date() };
+  const { credentials: _secret, leaseHash: _hash, template, ...data } = row;
+  const templateVersion = legacy(template) ? 1 : (loadVersions(template)[0]?.version ?? 0);
+  return {
+    ...data,
+    templateVersion,
+    checking: !!row.leaseUntil && row.leaseUntil > new Date(),
+  };
 }
 export async function list() {
   const [options, rows] = await Promise.all([
@@ -178,7 +156,7 @@ const close = (tx: Prisma.TransactionClient, id: number, suffix = "") =>
   });
 
 export async function save(id: number | null, dto: z.infer<typeof form>) {
-  const { login, password, revision, ...data } = dto;
+  const { login, password, revision, template, ...data } = dto;
   const prev = id
     ? await prisma.marketplaceAccount.findUnique({ where: { id } })
     : null;
@@ -197,12 +175,14 @@ export async function save(id: number | null, dto: z.infer<typeof form>) {
     !options.sites.some((s) => s.value === dto.siteKey && s.active)
   )
     throw HttpError.badRequest("Сайт отсутствует в активном справочнике CRM.");
-  const prior = prev ? templateSchema.parse(prev.template) : null;
+  const prior =
+    prev && template ? templateSchema.safeParse(prev.template).data : null;
+  if (prev && template && !prior) throw conflict();
   const hostChanged =
     prior &&
-    (new URL(prior.loginUrl).origin !== new URL(dto.template.loginUrl).origin ||
-      new URL(prior.balanceUrl).origin !==
-        new URL(dto.template.balanceUrl).origin);
+    template &&
+    (new URL(prior.loginUrl).origin !== new URL(template.loginUrl).origin ||
+      new URL(prior.balanceUrl).origin !== new URL(template.balanceUrl).origin);
   if (
     !!login !== !!password ||
     ((!prev || hostChanged || dto.runnerId !== prev.runnerId) &&
@@ -216,7 +196,7 @@ export async function save(id: number | null, dto: z.infer<typeof form>) {
   if (!prev)
     return present(
       await prisma.marketplaceAccount.create({
-        data: { ...data, credentials },
+        data: { ...data, credentials, template: template ?? packed([]) },
       }),
     );
   const reset = !!login || hostChanged;
@@ -225,6 +205,7 @@ export async function save(id: number | null, dto: z.infer<typeof form>) {
       where: { id: prev.id, revision },
       data: {
         ...data,
+        ...(template && { template }),
         credentials,
         ...release,
         revision: { increment: 1 },
@@ -259,10 +240,14 @@ export async function remove(id: number, revision: number) {
 }
 
 export async function requestCheck(id: number) {
+  const account = await prisma.marketplaceAccount.findUnique({ where: { id } });
+  if (!account || (!legacy(account.template) && !loadVersions(account.template).length))
+    throw HttpError.badRequest("Сначала сохраните шаблон баланса.");
   const now = new Date();
   const r = await prisma.marketplaceAccount.updateMany({
     where: {
       id,
+      revision: account.revision,
       enabled: true,
       OR: [{ leaseUntil: null }, { leaseUntil: { lte: now } }],
     },
@@ -275,11 +260,13 @@ export async function requestCheck(id: number) {
 }
 
 // Выдача атомарна даже при нескольких репликах runner с одним ключом.
-export async function claim(runnerId: number) {
+export async function claim(runnerId: number, supportsTemplates = false) {
   const token = randomUUID();
   return prisma.$transaction(async (tx) => {
     const [row] = await tx.$queryRaw<{ id: number }[]>`
       SELECT id FROM marketplace_accounts WHERE runner_id=${runnerId} AND enabled
+        AND (template ->> 'loginUrl' IS NOT NULL OR
+             (${supportsTemplates} AND template -> 'versions' -> 0 IS NOT NULL))
         AND next_at <= (now() AT TIME ZONE 'UTC')
         AND (lease_until IS NULL OR lease_until <= (now() AT TIME ZONE 'UTC'))
       ORDER BY next_at, id LIMIT 1 FOR UPDATE SKIP LOCKED`;
@@ -299,7 +286,10 @@ export async function claim(runnerId: number) {
       id: account.id,
       token,
       revision: account.revision,
-      template: templateSchema.parse(account.template),
+      // До сохранения в редакторе сохраняем точное поведение старых селекторов и задержек.
+      ...(supportsTemplates && !legacy(account.template)
+        ? { scenario: scenario.parse(loadVersions(account.template)[0]!.dto) }
+        : { template: templateSchema.parse(account.template) }),
       ...access,
     };
   });
@@ -401,4 +391,67 @@ export async function report(
   });
   if (notification) publishTicket(notification);
   return { ok: true, read: value !== null };
+}
+
+export async function getScenario(id: number) {
+  const row = await prisma.marketplaceAccount.findUnique({ where: { id } });
+  if (!row) throw conflict();
+  return {
+    id,
+    name: row.name,
+    revision: row.revision,
+    enabled: row.enabled,
+    versions: loadVersions(row.template),
+  };
+}
+
+export async function setScenario(
+  id: number,
+  body: z.infer<typeof saveScenario>,
+) {
+  const { template, revision, login, password } = body;
+  return prisma.$transaction(async (tx) => {
+    const row = await tx.marketplaceAccount.findUnique({ where: { id } });
+    if (!row || revision !== row.revision) throw conflict();
+    const versions = loadVersions(row.template);
+    const current = versions[0];
+    const changed = current && domains(template) !== domains(current.dto);
+    if (!!login !== !!password || (changed && !(login && password)))
+      throw HttpError.badRequest(
+        "При смене домена введите логин и пароль кабинета заново.",
+      );
+    const version = {
+      version: (current?.version ?? 0) + 1,
+      at: new Date().toISOString(),
+      dto: template,
+    };
+    const updated = await tx.marketplaceAccount.updateMany({
+      where: { id, revision },
+      data: {
+        template: packed([version, ...versions]),
+        revision: { increment: 1 },
+        nextAt: new Date(),
+        ...release,
+        ...(login &&
+          password && {
+            credentials: encryptJson({ login, password }),
+            level: "OK",
+            error: null,
+            balance: null,
+            checkedAt: null,
+            balanceAt: null,
+            history: [],
+          }),
+      },
+    });
+    if (!updated.count) throw conflict();
+    if (login) await close(tx, id);
+    return {
+      id,
+      name: row.name,
+      revision: revision + 1,
+      enabled: row.enabled,
+      versions: [version, ...versions].slice(0, 20),
+    };
+  });
 }

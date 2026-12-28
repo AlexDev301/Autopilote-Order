@@ -172,4 +172,130 @@ describe.skipIf(!HAS_TEST_DB)("Независимая очередь марке�
     await check("-0,01");
     expect(await prisma.ticket.count()).toBe(1);
   });
+  it("does not lease incomplete accounts, validates and versions each independent scenario", async () => {
+    const { saveScenario } = await import("@/modules/marketplaces/templates");
+    const blank = await m.save(null, { ...dto, template: undefined });
+    expect(blank.templateVersion).toBe(0);
+    await expect(m.requestCheck(1)).rejects.toThrow();
+    expect(await m.claim(1, true)).toBeNull();
+    const raw = {
+      revision: blank.revision,
+      template: {
+        forms: [
+          {
+            name: "Кабинет",
+            pageType: "OTHER",
+            urlPattern: "https://shop.example.org/account",
+            steps: [
+              {
+                name: "Баланс",
+                action: "READ",
+                selector: "#amount",
+                options: { var: "balance" },
+              },
+            ],
+          },
+        ],
+        popups: [
+          {
+            name: "Уведомление",
+            selector: ".dialog",
+            closeKey: "Escape",
+            appearTimeoutMs: 1000,
+          },
+        ],
+      },
+    };
+    const save = saveScenario.parse(raw);
+    const result = await m.setScenario(1, save);
+    expect(result.versions[0]?.version).toBe(1);
+    expect(await m.claim(1)).toBeNull();
+    const job = await m.claim(1, true);
+    expect(job).toMatchObject({
+      scenario: { popups: [{ closeKey: "Escape" }] },
+    });
+    await expect(m.setScenario(1, save)).rejects.toThrow();
+    const modified = await m.setScenario(1, {
+      ...save,
+      revision: result.revision,
+    });
+    expect(modified.versions.length).toBe(2);
+    await expect(
+      m.report(1, 1, { token: job!.token, value: "12" }),
+    ).rejects.toThrow();
+    const config = await m.save(1, {
+      ...dto,
+      template: undefined,
+      login: undefined,
+      password: undefined,
+      revision: modified.revision,
+    });
+    expect(config.templateVersion).toBe(2);
+    raw.template.forms[0]!.urlPattern = "https://different.example.org";
+    await expect(
+      m.setScenario(1, {
+        ...saveScenario.parse(raw),
+        revision: config.revision,
+      }),
+    ).rejects.toThrow();
+    expect((await m.getScenario(1)).versions).toHaveLength(2);
+  });
+  it("upgrades legacy controls into steps and popups without changes to stored credentials", async () => {
+    const template = m.templateSchema.parse({
+      ...dto.template,
+      dismissSelector: ".close",
+      waitMs: 2500,
+      clicks: [".menu", ".item"],
+    });
+    const row = await m.save(null, { ...dto, template });
+    const oldJob = await m.claim(1,true);
+    expect(oldJob).toMatchObject({template});
+    const current = await m.getScenario(row.id);
+    const v = current.versions[0]!;
+    expect(JSON.stringify(current)).not.toContain(dto.password);
+    expect(v.dto.forms[0]!.steps[1]!.valueSource).toBe("credentials.password");
+    expect(v.dto.forms[1]!.steps.map((s) => s.selector)).toEqual([
+      ".menu",
+      ".item",
+      template.balanceSelector,
+    ]);
+    expect(v.dto.popups[0]!.closeSelector).toBe(".close");
+    await m.setScenario(row.id, { revision: row.revision, template: v.dto });
+    expect(await m.claim(1,true)).toMatchObject({password:dto.password,scenario:v.dto});
+  });
+});
+it("rejects incomplete, unsafe or order-specific scenarios", async () => {
+  const { scenario } = await import("@/modules/marketplaces/templates");
+  const read = {
+    name: "Balance",
+    action: "READ",
+    selector: "#balance",
+    fieldKey: "balance",
+  };
+  const page = {
+    name: "Cabinet",
+    pageType: "OTHER",
+    urlPattern: "https://shop.example.org",
+    steps: [read],
+  };
+  expect(scenario.safeParse({ forms: [page] }).success).toBe(true);
+  for (const invalid of [
+    { ...page, urlPattern: "http://localhost" },
+    { ...page, steps: [] },
+    {
+      ...page,
+      steps: [
+        read,
+        { ...read, action: "FILL", valueSource: "credentials.password" },
+      ],
+    },
+    { ...page, pageType: "CHECKOUT" },
+  ])
+    expect(scenario.safeParse({ forms: [invalid] }).success).toBe(false);
+  expect(
+    scenario.safeParse({
+      forms: [page],
+      popups: [{ name: "window", selector: ".popup" }],
+    }).success,
+  ).toBe(false);
 });

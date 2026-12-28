@@ -7,11 +7,11 @@ export interface HtmlFragment {
   content: string;
 }
 
-const KEY = (supplierId: number) => `ao-html-fragments:${supplierId}`;
+const KEY = (supplierId: number | string) => `ao-html-fragments:${supplierId}`;
 // sessionStorage ограничен (~5 МБ): очень большие страницы не сохраняем между перезагрузками
 const MAX_STORED = 2_000_000;
 
-function load(supplierId: number): HtmlFragment[] {
+function load(supplierId: number | string): HtmlFragment[] {
   try {
     const raw = sessionStorage.getItem(KEY(supplierId));
     const list = raw ? (JSON.parse(raw) as HtmlFragment[]) : [];
@@ -29,7 +29,7 @@ export function blank(n: number): HtmlFragment {
  * Фрагменты HTML поставщика - общие для тестера селекторов и ИИ-помощника.
  * Живут в sessionStorage вкладки: переживают переключение вкладок и перезагрузку, но не уходят на сервер.
  */
-export function useHtmlFragments(supplierId: number) {
+export function useHtmlFragments(supplierId: number | string) {
   const [fragments, setFragments] = useState<HtmlFragment[]>(() => load(supplierId));
 
   useEffect(() => {

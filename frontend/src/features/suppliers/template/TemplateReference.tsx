@@ -77,7 +77,13 @@ export function TemplateReference({ meta }: { meta: TemplatesMeta }) {
       <Card>
         <Text size="sm">
           Селекторы: <code>{meta.selectorTypes.join(' / ')}</code> · клавиши закрытия окон:{' '}
-          <code>{meta.popupCloseKeys.join(', ')}</code> · форматы телефона: <code>{meta.phoneFormats.join(', ')}</code>
+          <code>{meta.popupCloseKeys.join(', ')}</code>
+          {meta.phoneFormats.length > 0 && (
+            <>
+              {' '}
+              · форматы телефона: <code>{meta.phoneFormats.join(', ')}</code>
+            </>
+          )}
         </Text>
       </Card>
     </Stack>

@@ -6,40 +6,50 @@ import type { SaveTemplateDto, TemplatesMeta } from '@/api/types';
 /** Миллисекунды → «1,5 с» */
 const sec = (ms?: number) => `${((ms ?? 0) / 1000).toLocaleString('ru')} с`;
 
-export function TemplateOverview({ dto, meta }: { dto: SaveTemplateDto; meta?: TemplatesMeta }) {
+export function TemplateOverview({
+  dto,
+  meta,
+  balance = false
+}: {
+  dto: SaveTemplateDto;
+  meta?: TemplatesMeta;
+  balance?: boolean;
+}) {
   const label = (list: { key: string; label: string }[] | undefined, key: string) =>
     list?.find(i => i.key === key)?.label ?? key;
 
   return (
     <Stack gap="md">
-      <Card>
-        <Table variant="vertical" layout="fixed" withTableBorder={false}>
-          <Table.Tbody>
-            {dto.requiresBalance !== undefined && (
+      {!balance && (
+        <Card>
+          <Table variant="vertical" layout="fixed" withTableBorder={false}>
+            <Table.Tbody>
+              {dto.requiresBalance !== undefined && (
+                <Table.Tr>
+                  <Table.Th>Оплата с баланса</Table.Th>
+                  <Table.Td>{dto.requiresBalance ? 'По настройкам поставщика' : 'Не требуется'}</Table.Td>
+                </Table.Tr>
+              )}
               <Table.Tr>
-                <Table.Th>Оплата с баланса</Table.Th>
-                <Table.Td>{dto.requiresBalance ? 'По настройкам поставщика' : 'Не требуется'}</Table.Td>
+                <Table.Th w={220}>Комментарий поставщику</Table.Th>
+                <Table.Td ff="monospace">{dto.commentTemplate ?? '-'}</Table.Td>
               </Table.Tr>
-            )}
-            <Table.Tr>
-              <Table.Th w={220}>Комментарий поставщику</Table.Th>
-              <Table.Td ff="monospace">{dto.commentTemplate ?? '-'}</Table.Td>
-            </Table.Tr>
-            <Table.Tr>
-              <Table.Th>Старт поиска</Table.Th>
-              <Table.Td>{dto.searchStartUrl ?? '-'}</Table.Td>
-            </Table.Tr>
-            <Table.Tr>
-              <Table.Th>URL поиска</Table.Th>
-              <Table.Td ff="monospace">{dto.searchUrlTemplate ?? '-'}</Table.Td>
-            </Table.Tr>
-            <Table.Tr>
-              <Table.Th>Что искать</Table.Th>
-              <Table.Td ff="monospace">{dto.searchQueryTemplate ?? '{{item.sku}}'}</Table.Td>
-            </Table.Tr>
-          </Table.Tbody>
-        </Table>
-      </Card>
+              <Table.Tr>
+                <Table.Th>Старт поиска</Table.Th>
+                <Table.Td>{dto.searchStartUrl ?? '-'}</Table.Td>
+              </Table.Tr>
+              <Table.Tr>
+                <Table.Th>URL поиска</Table.Th>
+                <Table.Td ff="monospace">{dto.searchUrlTemplate ?? '-'}</Table.Td>
+              </Table.Tr>
+              <Table.Tr>
+                <Table.Th>Что искать</Table.Th>
+                <Table.Td ff="monospace">{dto.searchQueryTemplate ?? '{{item.sku}}'}</Table.Td>
+              </Table.Tr>
+            </Table.Tbody>
+          </Table>
+        </Card>
+      )}
 
       <Accordion variant="separated" radius="lg" multiple defaultValue={['0']}>
         {dto.forms.map((form, i) => (

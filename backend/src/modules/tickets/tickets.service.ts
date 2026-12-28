@@ -125,6 +125,7 @@ export function publishTicket(ticket: AppEvents['ticket.created'][0]) {
  * order:<id>:placement, template:<поставщик>:..., crm:sync:... и т.д.
  */
 export const TICKET_KINDS = {
+  marketBalance: { label: 'Балансы маркетплейсов', where: [{ dedupeKey: { startsWith: 'market-balance:' } }] },
   placement: { label: 'Ошибка оформления у поставщика', where: [{ dedupeKey: { endsWith: ':placement' } }] },
   unavailable: { label: 'Нет товара / другая цена', where: [{ dedupeKey: { endsWith: ':unavailable' } }] },
   site: { label: 'Изменился сайт поставщика', where: [{ dedupeKey: { startsWith: 'template:' } }] },
@@ -135,10 +136,6 @@ export const TICKET_KINDS = {
       { dedupeKey: { endsWith: ':ttn-pdf' } },
       { dedupeKey: { endsWith: ':no-crm-ttn' } }
     ]
-  },
-  marketplace: {
-    label: 'Маркетплейс',
-    where: [{ dedupeKey: { endsWith: ':marketplace' } }, { dedupeKey: { endsWith: ':marketplace-stale' } }]
   },
   stale: { label: 'Исполнитель не отвечает', where: [{ dedupeKey: { endsWith: ':stale' } }] },
   refusal: { label: 'Отказ покупателя', where: [{ dedupeKey: { endsWith: ':refusal' } }] },

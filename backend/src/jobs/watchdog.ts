@@ -4,14 +4,14 @@ import { refreshPurchasePrices } from "@/modules/product-lookup/stock-check.serv
 import { processDue as processServiceOrders } from '@/modules/service-orders/service-orders.service';
 import { purgeExpiredTokens } from '@/modules/auth/auth.service';
 import { purgeOld as purgeCrmLog } from '@/modules/crm/salesdrive/salesdrive.rate-limiter';
-import { alarmMissingCrmTtn, alarmStaleMarketplace, failTtnTimeouts, releaseStaleLocks } from '@/modules/orders/orders.service';
+import { alarmMissingCrmTtn, failTtnTimeouts, releaseStaleLocks } from '@/modules/orders/orders.service';
 import { run as rotateScreenshots } from '@/modules/files/screenshot-rotation.service';
 import { processDue as fetchDueTtnPdfs } from '@/modules/orders/ttn-pdf.service';
 import { expire as expireCancellations } from '@/modules/orders/cancellation.service';
 import { releaseStaleChecks } from '@/modules/orders/checks.service';
 import { alarmMissingCredentials } from '@/modules/suppliers/credentials-gate';
 
-// Раз в минуту: зависшие задания (в т.ч. на этапе маркетплейса), таймауты ТТН. Раз в час: чистка служебных таблиц.
+// Раз в минуту: зависшие задания, таймауты ТТН. Раз в час: чистка служебных таблиц.
 // Следующий тик планируется только после завершения текущего - тики не накладываются.
 const TICK_MS = 60_000;
 let timer: NodeJS.Timeout | null = null;
@@ -24,8 +24,6 @@ async function tick() {
     // Проверки у поставщика, по которым исполнитель не ответил (следующая уже запланирована)
     await releaseStaleChecks();
     await expireCancellations();
-    // Зависшие на этапе маркетплейса (TTN_RECEIVED) - только тикет, статус не меняется
-    await alarmStaleMarketplace();
     const ttn = await failTtnTimeouts();
     const pdfs = await fetchDueTtnPdfs();
     await alarmMissingCrmTtn();

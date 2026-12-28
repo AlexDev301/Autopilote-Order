@@ -70,7 +70,7 @@ export async function statusView(user: BotUser): Promise<View> {
     '<b>📊 Статус сервиса</b>',
     '',
     '<b>Задания</b>',
-    `🆕 ${q('NEW')} · ⚙️ ${q('PROCESSING')} · ⏳ ${q('WAITING_TTN')} · 🏷 ${q('TTN_RECEIVED')} · ❌ ${q('FAILED')}`,
+    `🆕 ${q('NEW')} · ⚙️ ${q('PROCESSING')} · ⏳ ${q('WAITING_TTN')} · ❌ ${q('FAILED')}`,
     `✅ Выполнено сегодня: ${completedToday}`,
     `🛡 Отказы сегодня: ${refusedToday}${monitoring.enabled ? '' : ' (мониторинг выключен)'}`,
     '',
@@ -106,7 +106,6 @@ const LIST_FILTERS: Array<[string, string]> = [
   ['NEW', '🆕'],
   ['PROCESSING', '⚙️'],
   ['WAITING_TTN', '⏳'],
-  ['TTN_RECEIVED', '🏷'],
   ['FAILED', '❌'],
   ['COMPLETED', '✅'],
   ['AWAITING_DECISION', '✋ Решение?'],
@@ -166,7 +165,6 @@ export async function orderView(id: number): Promise<View> {
         .join(', ') || '-'
     )}`,
     `ТТН: ${o.deliveryNumber ? `<code>${esc(o.deliveryNumber)}</code>` : '-'}${o.deliveryNumber ? ` · PDF: ${o.ttnFileDownloadUrl ? 'есть' : 'нет'}` : ''}`,
-    o.setupTransportNumber ? '🏷 Авто ТТН на маркетплейс' : '',
     o.paymentAmount ? `Сумма: ${o.paymentAmount}${o.prepaymentAmount ? ` · предоплата ${o.prepaymentAmount}` : ''}` : '',
     '',
     '<b>Товары</b>',
@@ -389,7 +387,7 @@ export async function crmView(user: BotUser): Promise<View> {
     st.lastError ? `⚠️ <code>${esc(cut(st.lastError, 300))}</code>` : '',
     `Курсор: ${fmtDate(st.cursor)}`,
     `Запись в CRM: ожидают ${outbox.PENDING ?? 0} · отправлено ${outbox.SENT ?? 0} · ошибки ${outbox.FAILED ?? 0}`,
-    `Поля: <code>${esc(st.fields.autoOrder)}</code>, <code>${esc(st.fields.setupTransportNumber)}</code>, <code>${esc(st.fields.taskId)}</code>`
+    `Поля: <code>${esc(st.fields.autoOrder)}</code>, <code>${esc(st.fields.taskId)}</code>`
   ]
     .filter(Boolean)
     .join('\n');

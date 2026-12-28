@@ -4,6 +4,9 @@ export const notificationKinds = {
   unavailable: 'Нет товара в наличии',
   price: 'Изменилась цена',
   placement: 'Ошибка оформления заказа',
+  marketLow: 'Низкий баланс маркетплейса',
+  marketNegative: 'Минус на балансе маркетплейса',
+  marketError: 'Ошибка проверки маркетплейса',
   lowBalance: 'Низкий баланс',
   funds: 'Не хватает денег на заказ',
   verify: 'Нужно проверить баланс',
@@ -12,7 +15,6 @@ export const notificationKinds = {
   refusal: 'Отказ покупателя',
   cancel: 'Отмена у поставщика',
   ttn: 'ТТН и PDF',
-  marketplace: 'Передача ТТН на маркетплейс',
   site: 'Изменился сайт поставщика',
   runner: 'Исполнитель не отвечает',
   stock: 'База товаров и свой склад',
@@ -29,6 +31,10 @@ export function notificationKind(t: Pick<AppEvents['ticket.created'][0], 'dedupe
   if (t.productIssue === 'OUT_OF_STOCK') return 'unavailable';
   if (t.productIssue === 'PRICE_CHANGED') return 'price';
   const key = t.dedupeKey ?? '';
+  if (key.startsWith('market-balance:')) {
+    if (key.endsWith(':error')) return 'marketError';
+    return key.endsWith(':NEGATIVE') ? 'marketNegative' : 'marketLow';
+  }
   if (key.startsWith('template:')) return 'site';
   if (key.startsWith('crm:') || key.endsWith(':crm-check')) return 'crm';
   if (key.startsWith('cancel:') || key.endsWith(':supplier-canceled')) return 'cancel';
@@ -43,7 +49,6 @@ export function notificationKind(t: Pick<AppEvents['ticket.created'][0], 'dedupe
   if (key.endsWith(':placement')) return 'placement';
   if (key.endsWith(':unavailable')) return t.title.startsWith('Изменилась цена') ? 'price' : 'unavailable';
   if (/:(ttn-timeout|ttn-pdf|no-crm-ttn)$/.test(key)) return 'ttn';
-  if (/:(marketplace|marketplace-stale)$/.test(key)) return 'marketplace';
   if (key.endsWith(':stale')) return 'runner';
   if (/:(data|supplier|supplier-choice)$/.test(key)) return 'data';
   if (/^(supplier|service-order):|:api-/.test(key)) return 'supplier';

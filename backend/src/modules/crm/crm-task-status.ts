@@ -15,7 +15,6 @@ export const CRM_TASK_STATUSES = {
   WAITING_TTN_PDF: { label: 'Очікує PDF ТТН', description: 'Поставщику нужен PDF ТТН, он ещё скачивается' },
   PROCESSING: { label: 'Оформлюється у постачальника', description: 'Исполнитель оформляет заказ на сайте поставщика' },
   WAITING_SUPPLIER_TTN: { label: 'Розміщено, очікує ТТН постачальника', description: 'Заказ размещён, ждём ТТН от поставщика' },
-  SETTING_MARKETPLACE_TTN: { label: 'ТТН отримано, встановлюється на маркетплейс', description: 'ТТН есть, исполнитель ставит её на маркетплейс' },
   PLACED: { label: 'Успішно розміщено', description: 'Заказ размещён у поставщика, всё готово' },
   OUT_OF_STOCK: { label: 'Немає товару у постачальника', description: 'Товара нет в наличии или он не найден' },
   PRICE_CHANGED: { label: 'Змінилась ціна у постачальника', description: 'Цена у поставщика отличается' },
@@ -26,7 +25,6 @@ export const CRM_TASK_STATUSES = {
   },
   SITE_CHANGED: { label: 'Змінився сайт постачальника', description: 'На сайте поставщика не найдены поля - нужно поправить шаблон' },
   TTN_TIMEOUT: { label: 'Не отримано ТТН від постачальника', description: 'Поставщик не дал ТТН вовремя' },
-  MARKETPLACE_FAILED: { label: 'Помилка встановлення ТТН на маркетплейс', description: 'ТТН не удалось поставить на маркетплейс' },
   FAILED: { label: 'Помилка розміщення', description: 'Другая ошибка размещения (подробности - в поле ошибки / тикете)' },
   REFUSED: { label: 'Відмова покупця', description: 'Покупатель отказался (мониторинг отказов)' },
   AWAITING_DECISION: { label: 'Є на власному складі - очікує рішення', description: 'Товар есть на нашем складе: оператор решает, откуда отправка' },
@@ -71,7 +69,6 @@ export function computeCrmTaskStatus(o: OrderForStatus): CrmTaskStatus {
     case 'WAITING_TTN':
       return 'WAITING_SUPPLIER_TTN';
     case 'TTN_RECEIVED':
-      return 'SETTING_MARKETPLACE_TTN';
     case 'COMPLETED':
       return 'PLACED';
     case 'CANCELED':
@@ -91,7 +88,6 @@ export function computeCrmTaskStatus(o: OrderForStatus): CrmTaskStatus {
         case 'AUTH_FAILED':
         case 'SITE_CHANGED':
         case 'TTN_TIMEOUT':
-        case 'MARKETPLACE_FAILED':
         case 'CART_MISMATCH':
           return o.failReason;
         default:
@@ -166,6 +162,8 @@ export async function pushTaskStatuses(limit = 200) {
   for (const o of candidates) {
     if (pushed >= limit) break;
     const code = computeCrmTaskStatus(o);
+    // Старые ошибки после размещения остаются в истории. Не переписываем их в CRM как ошибку оформления.
+    if (o.taskStatus === 'FAILED' && o.failReason === 'MARKETPLACE_FAILED' && !o.refusedAt) continue;
     if (code === o.crmTaskStatus) continue;
 
     // Статус не передаётся (выбран в панели): запоминаем, что он обработан, - без запроса к CRM.

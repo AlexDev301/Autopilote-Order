@@ -61,7 +61,6 @@ export async function buildChecklist() {
   const sample = lastOrder ? decryptJson<Record<string, unknown>>(lastOrder.crmPayload) : null;
   const fieldChecks: Array<[string, string, boolean | null]> = [
     ['Автозамовлення', env.SALESDRIVE_FIELD_AUTO_ORDER, sample ? env.SALESDRIVE_FIELD_AUTO_ORDER in sample : null],
-    ['Авто ТТН', env.SALESDRIVE_FIELD_SETUP_TTN, sample ? env.SALESDRIVE_FIELD_SETUP_TTN in sample : null],
     ['ID Автозамовлення', env.SALESDRIVE_FIELD_TASK_ID, sample ? env.SALESDRIVE_FIELD_TASK_ID in sample : null]
   ];
   const missing = fieldChecks.filter(f => f[2] === false);

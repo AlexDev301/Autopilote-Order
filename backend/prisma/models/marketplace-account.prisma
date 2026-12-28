@@ -1,0 +1,24 @@
+// Независимая очередь сверки кабинетов. Связь с CRM справочная.
+model MarketplaceAccount {
+  id          Int       @id @default(autoincrement())
+  name        String
+  siteKey     String?   @map("site_key")
+  runnerId    Int       @map("runner_id")
+  credentials String
+  template    Json
+  enabled     Boolean   @default(true)
+  intervalMin Int       @map("interval_min")
+  threshold   Decimal?  @db.Decimal(14, 2)
+  balance     Decimal?  @db.Decimal(14, 2)
+  balanceAt   DateTime? @map("balance_at")
+  level       String    @default("OK")
+  history     Json      @default("[]")
+  error       String?
+  checkedAt   DateTime? @map("checked_at")
+  nextAt      DateTime  @default(now()) @map("next_at")
+  leaseHash   String?   @map("lease_hash")
+  leaseUntil  DateTime? @map("lease_until")
+  revision    Int       @default(1)
+  @@index([runnerId, enabled, nextAt])
+  @@map("marketplace_accounts")
+}

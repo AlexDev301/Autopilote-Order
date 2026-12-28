@@ -203,7 +203,6 @@ page=N&limit=100
   | Поле CRM | Ключ API | Переменная | Смысл |
   |---|---|---|---|
   | Автозамовлення | `avtozamovlenna_2` | `SALESDRIVE_FIELD_AUTO_ORDER` | передать заявку в сервис |
-  | Авто ТТН | `avtoTTN` | `SALESDRIVE_FIELD_SETUP_TTN` | ставить ТТН на маркетплейс |
   | ТТН постачальника | `supplierTTN` | `SALESDRIVE_FIELD_SUPPLIER_TTN` | только для справки; у поставщиков «оба варианта» вариант выбирается по ТТН в заявке |
   | ID Автозамовлення | `iDAvtozamovlenna` | `SALESDRIVE_FIELD_TASK_ID` | сервис пишет сюда ID задания |
 
@@ -271,14 +270,12 @@ page=N&limit=100
 | WAITING_TTN_PDF | Очікує PDF ТТН | поставщику нужен PDF, скачивается |
 | PROCESSING | Оформлюється у постачальника | Исполнитель оформляет заказ |
 | WAITING_SUPPLIER_TTN | Розміщено, очікує ТТН постачальника | размещено, ждём ТТН от поставщика |
-| SETTING_MARKETPLACE_TTN | ТТН отримано, встановлюється на маркетплейс | Авто ТТН |
 | **PLACED** | **Успішно розміщено** | всё готово |
 | OUT_OF_STOCK | Немає товару у постачальника | нет в наличии / не найден |
 | PRICE_CHANGED | Змінилась ціна у постачальника | цена отличается |
 | AUTH_FAILED | Помилка авторизації у постачальника | не удалось войти в кабинет |
 | SITE_CHANGED | Змінився сайт постачальника | нужно поправить шаблон |
 | TTN_TIMEOUT | Не отримано ТТН від постачальника | поставщик не дал ТТН вовремя |
-| MARKETPLACE_FAILED | Помилка встановлення ТТН на маркетплейс | |
 | FAILED | Помилка розміщення | другая ошибка |
 | REFUSED | Відмова покупця | покупатель отказался (мониторинг отказов) |
 | CANCELED | Скасовано | задание снято |
@@ -306,7 +303,7 @@ page=N&limit=100
 | Изменился статус задания | колонка «Статус автозамовлення» (+ ошибка, номер заказа у поставщика) - см. выше |
 | Заказ размещён у поставщика | `statusId` = `SALESDRIVE_STATUS_ON_PLACED` (если задан) |
 | Получена ТТН | `novaposhta / ukrposhta / meest / rozetka_delivery: {ttn}` + `statusId` = `SALESDRIVE_STATUS_ON_TTN` |
-| Ошибка (размещение, маркетплейс, нет ТТН 30 мин, исполнитель пропал) | `statusId` = `SALESDRIVE_STATUS_ON_FAILED` |
+| Ошибка (размещение, нет ТТН 30 мин, исполнитель пропал) | `statusId` = `SALESDRIVE_STATUS_ON_FAILED` |
 
 Служба доставки для ТТН берётся из заявки (`ord_delivery_data.provider`), исполнитель может передать её явно: `carrier` в `/orders/:id/ttn`.
 Город/отделение/адрес Новой Почты и Укрпочты по API SalesDrive менять нельзя - сервис их не трогает.
@@ -327,12 +324,9 @@ page=N&limit=100
 
 ## Задания (orders) - сценарий исполнителя
 
-```
-NEW ──claim──▶ PROCESSING ──placement ok──▶ WAITING_TTN ──ttn──▶ COMPLETED          (SUPPLIER_TTN)
-                   │                     └──(OWN_TTN: ТТН уже есть)──▶ COMPLETED / TTN_RECEIVED
-                   │                            │            └─(setupTransportNumber)─▶ TTN_RECEIVED ──marketplace──▶ COMPLETED
-                   └─placement fail─▶ FAILED ◀──┘ (30 мин без ТТН)                                      └─fail─▶ FAILED
-```
+- Собственная ТТН передана при оформлении. После успешного отчёта задание получает `COMPLETED`.
+- ТТН создаёт поставщик. После размещения задание переходит в `WAITING_TTN`. Когда номер получен, сервис завершает задание и при включённой записи ставит ТТН в очередь отправки в SalesDrive.
+- При ошибке оформления или истечении срока ожидания ТТН задание получает `FAILED`.
 
 ### ⚠️ Изменения API для BAS (claimToken, heartbeat)
 
@@ -341,38 +335,35 @@ NEW ──claim──▶ PROCESSING ──placement ok──▶ WAITING_TTN ─�
 
 1. **`POST /api/orders/claim`** возвращает поле верхнего уровня **`claimToken`** (UUID) - уникальный на каждую выдачу задания.
 2. **Во всех отчётах по заданию** передавайте его заголовком **`X-Claim-Token: <claimToken>`** (или полем `claimToken` в JSON-теле):
-   `/placement`, `/unavailable`, `/ttn`, `/marketplace`, `/ttn-file` (multipart: заголовок или поле формы `claimToken`), `/template-mismatch`, `/heartbeat`.
+   `/placement`, `/unavailable`, `/ttn`, `/ttn-file` (multipart: заголовок или поле формы `claimToken`), `/template-mismatch`, `/heartbeat`.
    Чужой или устаревший токен (задание выдали заново) → **409** «Задание взято другим исполнителем или уже закрыто».
-   Токен действует, пока задание у этого потока исполнителя: в `PROCESSING`, `WAITING_TTN` и `TTN_RECEIVED`; храните его вместе с id задания.
+   Токен действует, пока задание у этого потока исполнителя: в `PROCESSING` и `WAITING_TTN`; храните его вместе с id задания.
 3. **`POST /api/orders/:id/heartbeat`** - во время оформления раз в 1-2 минуты (`X-Claim-Token`). Ответ `{ ok, lockedUntil }`.
    Без heartbeat через `TASK_LOCK_TIMEOUT_MIN` задание уходит в `FAILED` (`failReason: NO_RESPONSE`) с тикетом
    «проверьте вручную, оформлен ли заказ» - **автоматически в очередь не возвращается** (иначе возможен второй заказ).
    Старое поведение (вернуть в очередь, если заказ точно не размещён) - только явно: `STALE_LOCK_REQUEUE=true`.
-4. **Повтор отчёта безопасен**: тот же `/placement` (тот же `supplierOrderId`), `/ttn` (тот же номер), `/marketplace` после таймаута → `200` с текущим состоянием, без повторных записей в CRM и тикетов.
+4. **Повтор отчёта безопасен**: тот же `/placement` (тот же `supplierOrderId`), `/ttn` (тот же номер) после таймаута → `200` с текущим состоянием, без повторных записей в CRM и тикетов.
 5. По API-ключу `/ttn` принимается только для `WAITING_TTN` (из `FAILED`/`PROCESSING` - только вручную из панели).
    ТТН раньше отчёта о размещении → **409** «Сначала отправьте результат размещения (POST /orders/:id/placement), затем ТТН».
-   **Порядок вызовов:** `claim → heartbeat… → placement → ttn → marketplace`
-   (heartbeat - всё время работы, в том числе пока ставите ТТН на маркетплейс; `ttn` - только если ждали ТТН от поставщика,
-   `marketplace` - только если задание перешло в `TTN_RECEIVED`).
-6. **Этап маркетплейса** (`TTN_RECEIVED`) тоже под присмотром: без отчёта и heartbeat дольше `TASK_LOCK_TIMEOUT_MIN`
-   статус не меняется (заказ и ТТН уже есть), создаётся тикет HIGH «исполнитель не поставил ТТН на маркетплейс».
-7. **Файлы**: `GET /api/files` (список) по API-ключу больше недоступен (403). `GET /api/files/:id` и `/:id/download` по ключу -
-   только для файла ТТН задания в `PROCESSING`/`WAITING_TTN`/`TTN_RECEIVED` или файла, загруженного этим же ключом; иначе 404.
+   После `claim` исполнитель отправляет `heartbeat` во время работы и `placement` по результату оформления.
+   Вызов `ttn` нужен только при ожидании номера от поставщика.
+6. **Файлы**: `GET /api/files` (список) по API-ключу больше недоступен (403). `GET /api/files/:id` и `/:id/download` по ключу -
+   только для файла ТТН задания в `PROCESSING`/`WAITING_TTN` или файла, загруженного этим же ключом; иначе 404.
    Ссылку на ТТН исполнитель получает в самом задании.
-8. **Несколько шаблонов у поставщика** (варианты оформления): план (`plan` в ответе claim и `GET /orders/:id/plan`) строится
+7. **Несколько шаблонов у поставщика** (варианты оформления): план (`plan` в ответе claim и `GET /orders/:id/plan`) строится
    по шаблону, подходящему варианту отправки задания. В `plan.template` добавлено поле **`appliesTo`**
    (`ALWAYS` | `OWN_TTN` | `OWN_TTN_FILE` | `SUPPLIER_TTN`) - для логов.
    **Корзина и оформление (`CART`/`CHECKOUT`) с шагами по товарам** (количество, цена продажи) больше не повторяются целиком
    для каждого товара: страница одна (`perItem: false`), шаги по товарам идут в `steps` подряд по позициям с полями `itemId`, `itemIndex`,
    номер строки уже подставлен в `selector`. Исполнитель просто выполняет `steps` по порядку. Страница товара (`PRODUCT`) - как раньше, `perItem: true`.
    В `search.items[]` и `items[]` страниц товара добавлены `quantity` и `price` (цена продажи за 1 шт.), в `search.items[]` - ещё `total`.
-9. **База товаров** (если включена, см. «База товаров и остатки нашего склада»): `claim` выдаёт задание только после проверки по базе;
+8. **База товаров** (если включена, см. «База товаров и остатки нашего склада»): `claim` выдаёт задание только после проверки по базе;
    в плане `item.sku` - верный артикул из базы (по нему искать у поставщика), новый источник `item.crmSku` - артикул как в CRM,
    в `search.items[]` добавлены `crmSku` и `baseStatus`. Задания `AWAITING_DECISION` и `OWN_STOCK` исполнитель не получает. Менять скрипт исполнителя не нужно.
-10. **BlackBox** (если включён, см. «Проверка покупателя в BlackBox»): `claim` выдаёт задание только после проверки покупателя;
+9. **BlackBox** (если включён, см. «Проверка покупателя в BlackBox»): `claim` выдаёт задание только после проверки покупателя;
    в `GET /api/orders/:id` для API-ключа появились поля `buyerRisk`, `decisionReasons` и др., `buyerReport` всегда `null`.
    В плане может быть предупреждение «Покупатель в чёрном списке BlackBox (оператор решил отправлять)». Менять скрипт исполнителя не нужно.
-11. **Блоки шаблона, переменные, сверка корзины** (см. «Блоки шаблона»). Новое в плане и отчётах:
+10. **Блоки шаблона, переменные, сверка корзины** (см. «Блоки шаблона»). Новое в плане и отчётах:
    - у шага новые поля **`screenshot`** (`NONE` | `BEFORE` | `AFTER` | `BOTH`) и **`steps`** (вложенные шаги у блоков);
    - новые действия: `COUNT`, `REPEAT`, `IF`, `FOR_EACH_ITEM`, `VERIFY_CART`; `READ` может сохранять значение в переменную (`options.var`);
    - в значениях могут остаться **`{{vars.имя}}`** - их подставляет исполнитель из своих переменных во время работы;
@@ -381,30 +372,30 @@ NEW ──claim──▶ PROCESSING ──placement ok──▶ WAITING_TTN ─�
    - `heartbeat` принимает **`step`** (текущий шаг, строка) и **`vars`** (переменные с `report: true`); `placement` тоже принимает `vars`;
    - новая причина ошибки **`CART_MISMATCH`** (корзина не совпала с заказом) в `placement.reason`.
    Старый исполнитель продолжит работать с шаблонами без блоков. Полная инструкция для исполнителя - `docs/RUNNER.md`.
-12. **Скриншоты задания, баланс и списание у поставщика.**
+11. **Скриншоты задания, баланс и списание у поставщика.**
    - `POST /api/files` (скриншот) принимает `orderId`, `step` (шаг «Страница → шаг»), `phase` (`BEFORE` | `AFTER` | `ERROR` | `OTHER`) и `X-Claim-Token`:
      файл привязывается к заданию (счётчик в списке заданий, галерея в карточке, ротация). Чужое задание - файл сохраняется без привязки;
-   - `screenshotKey` из `placement` / `unavailable` / `marketplace` / `template-mismatch` тоже привязывается к заданию (`phase: ERROR`);
+   - `screenshotKey` из `placement` / `unavailable` / `template-mismatch` тоже привязывается к заданию (`phase: ERROR`);
    - `placement` принимает `charged` (списано с баланса, число или строка с сайта) и `balance` (баланс после); `heartbeat` - `balance`.
      То же из переменных `charged` / `balance` (READ с `report: true`). В плане - `trackBalance` (включён ли учёт у поставщика);
    - `PUT /api/suppliers/:id/balance {balance}` - баланс кабинета вне задания (scope `orders:write`).
-13. **Пауза и повторы шага** (миграция `20261220000000_step_retries`): у шага в плане `waitBeforeMs`, `attempts`, `retryDelayMs`,
+12. **Пауза и повторы шага** (миграция `20261220000000_step_retries`): у шага в плане `waitBeforeMs`, `attempts`, `retryDelayMs`,
    в `options.expect` - проверка успеха; у проверок `check` - `waitMs` (ждать, пока условие станет верным).
    Старые шаблоны: `attempts: 1`, без пауз - поведение прежнее. Как выполнять - `docs/RUNNER.md`, раздел 7.2a.
    У блоков (`REPEAT`, `IF`, `FOR_EACH_ITEM`) `waitBeforeMs` / `waitAfterMs` - пауза один раз до и после всего блока (`docs/RUNNER.md`, раздел 8).
-14. **Ожидание всплывающих окон** (миграция `20261220100000_popup_appear_wait`): у окна в `plan.popups` поле **`appearTimeoutMs`**
+13. **Ожидание всплывающих окон** (миграция `20261220100000_popup_appear_wait`): у окна в `plan.popups` поле **`appearTimeoutMs`**
    (0-60000 мс, по умолчанию 0) - сколько ждать появления окна после открытия страницы. 0 - только проверить, видно ли окно сейчас (как раньше).
    Ждать окна страницы одновременно, опрос каждые 200-500 мс; не появилось - не ошибка. Подробно - `docs/RUNNER.md`, раздел 7.5.
-15. **Подстановка в `options`**: сервис подставляет значения заказа (`{{delivery.city}}`, `{{order.crmId}}`…) не только в `selector` и `value`,
+14. **Подстановка в `options`**: сервис подставляет значения заказа (`{{delivery.city}}`, `{{order.crmId}}`…) не только в `selector` и `value`,
    но и во все строки `options` шага: селекторы `expect` и `check`, селекторы сверки корзины, `times` у `REPEAT`. Раньше там оставался текст `{{…}}`.
    `{{vars.*}}` по-прежнему подставляет исполнитель. Неизвестная переменная в `options` теперь не даёт сохранить шаблон.
-16. **Проверки у поставщика** (миграция `20261222000000_supplier_automation`): новые эндпоинты `POST /api/checks/claim` и
+15. **Проверки у поставщика** (миграция `20261222000000_supplier_automation`): новые эндпоинты `POST /api/checks/claim` и
    `POST /api/checks/:id/result` - проверка статуса заказа и поиск ТТН поставщика по шаблонам мониторинга (вид шаблона `STATUS` / `TTN`).
    Проверка не задание: свой токен `checkToken`, статус задания не меняется, heartbeat не нужен. Старый скрипт продолжает работать -
    просто не берёт проверки. Как выполнять - `docs/RUNNER.md`, раздел 10a.
    В плане новые поля `kind` (`ORDER` / `STATUS` / `TTN`), `supplierOrderId`, `commentVariant`; источник значения `order.supplierOrderId`.
    `POST /orders/claim` не выдаёт задания поставщика на паузе (после N ошибок подряд или вручную).
-17. **Цены товара со скидкой** (миграция `20261222100000_item_discount`): `item.price` и `item.total` в плане - уже со скидкой
+16. **Цены товара со скидкой** (миграция `20261222100000_item_discount`): `item.price` и `item.total` в плане - уже со скидкой
    из заявки CRM (`products[].discount`, `percentDiscount`): `item.total` = «Сумма со скидкой» SalesDrive, `item.price` = она / количество.
    Скидка суммой - на всю позицию, процентом - от суммы позиции, отрицательная - наценка. Новые источники `item.basePrice` (без скидки)
    и `item.discount`; в `plan.search.items[]` - поле `discount`. Скрипту исполнителя менять ничего не нужно - он получает готовые значения.
@@ -472,8 +463,7 @@ NEW ──claim──▶ PROCESSING ──placement ok──▶ WAITING_TTN ─�
 | POST | `/api/orders/:id/heartbeat` | `X-Claim-Token`, `{step?, vars?}` → `{ ok, lockedUntil }` (в `WAITING_TTN`: `lockedUntil: null`, `taskStatus`) |
 | POST | `/api/orders/:id/placement` | `{success, supplierOrderId?, supplierId?, error?, retryable?, submitted?, reason?, screenshotUrl?, vars?}` |
 | POST | `/api/orders/:id/ttn` | `{deliveryNumber, ttnFileUrl?, ttnFileKey?, carrier?}` - ТТН уйдёт и в заявку CRM |
-| POST | `/api/orders/:id/marketplace` | `{success, error?, screenshotUrl?}` |
-| GET | `/api/orders` | `?taskStatus=WAITING_TTN,TTN_RECEIVED&search=&supplierId=&page=&limit=` (search: ID заявки, ТТН, номер у поставщика, телефон целиком) |
+| GET | `/api/orders` | `?taskStatus=WAITING_TTN&search=&supplierId=&page=&limit=` (search: ID заявки, ТТН, номер у поставщика, телефон целиком) |
 | GET | `/api/orders/:id`, `/api/orders/crm/:crmId` | `?includeRaw=true` - с исходным JSON из CRM (расшифрованным) |
 | GET | `/api/orders/stats` | количество по статусам |
 | PATCH | `/api/orders/:id` | панель: `{supplierId, supplierAuto?, taskStatus: NEW|CANCELED, force?, deliveryNumber, ttnMode: OWN_TTN|SUPPLIER_TTN, ttnFileRequired, ttnFileUrl, skipTtnItemIds}` |
@@ -488,7 +478,7 @@ NEW ──claim──▶ PROCESSING ──placement ok──▶ WAITING_TTN ─�
 (`supplierOrderId` или `placedAt`), повтор требует `force: true` (иначе 409 «Повтор создаст второй заказ»).
 **`force` может передать только ADMIN** (OPERATOR → 403). Если неизвестно, оформлен ли заказ (`placementUncertain`), нужен
 `confirmNoOrder: true` (любой пользователь, после проверки кабинета поставщика), иначе 409. В боте - экран подтверждения; кнопку «повторить (будет второй заказ)» видит только администратор.
-Пока задание в работе у исполнителя (`PROCESSING`, `TTN_RECEIVED`), поставщика, ТТН, режим ТТН, ссылку на файл и `skipTtnItemIds` менять нельзя → 409.
+Пока задание в работе у исполнителя (`PROCESSING`), поставщика, ТТН, режим ТТН, ссылку на файл и `skipTtnItemIds` менять нельзя → 409.
 Снятое вручную задание (`canceledBy: USER`) синхронизация обратно в очередь не вернёт; снятое из CRM (`CRM`) - вернёт, когда «Автозамовлення» поставят снова.
 Поставщик, назначенный вручную (`supplierId: <число>` → `supplierManual: true`), синхронизация не меняет; в боте рядом с ним «(вручную)».
 `supplierId: null` (отвязать) или `supplierAuto: true` возвращают выбор поставщика синхронизации (`supplierManual: false`) - его пересчитает следующее изменение заявки в CRM. Смена ТТН из панели уходит в CRM и перекачивает PDF.
@@ -499,8 +489,8 @@ NEW ──claim──▶ PROCESSING ──placement ok──▶ WAITING_TTN ─�
 - `claim` атомарный (`FOR UPDATE SKIP LOCKED`) - несколько потоков исполнителя не получат одно задание.
 - Отчитаться по заданию может только тот ключ, который его взял.
 - Watchdog раз в минуту: задание в `PROCESSING` без heartbeat дольше 15 мин → `FAILED` + тикет (в очередь - только при `STALE_LOCK_REQUEUE=true`);
-  `TTN_RECEIVED` дольше 15 мин → тикет (статус прежний); `WAITING_TTN` дольше 30 мин → `FAILED` + тикет.
-- Ошибки размещения/маркетплейса создают тикет с привязкой к заданию и скриншотом.
+  `WAITING_TTN` дольше срока ожидания → `FAILED` + тикет.
+- Ошибки размещения создают тикет с привязкой к заданию и скриншотом.
 
 ## База товаров и остатки нашего склада
 
@@ -713,7 +703,7 @@ Env-переменные `BLACKBOX_ACTION`, `BLACKBOX_MIN_TRACKS`, `BLACKBOX_CHE
 | При оформлении вводим | адрес получателя | номер ТТН | номер ТТН + загружаем PDF |
 | PDF ТТН | не качается | не качается | качается из SalesDrive в S3 **до** выдачи исполнителю |
 | Исполнитель получает задание | сразу | когда в заявке CRM есть ТТН | когда есть ТТН и PDF уже в S3 |
-| После размещения | `WAITING_TTN` - ждём ТТН поставщика 30 мин | сразу `COMPLETED` / `TTN_RECEIVED` (Авто ТТН) | так же |
+| После размещения | `WAITING_TTN` - ждём ТТН поставщика 30 мин | сразу `COMPLETED` | так же |
 
 ```http
 PATCH /api/suppliers/:id
@@ -1057,7 +1047,7 @@ BlackBox вынесен из вкладок SalesDrive CRM в отдельный
 Если ссылка начнёт требовать авторизацию - `SALESDRIVE_TTN_PDF_SEND_API_KEY=true`:
 ключ API уходит только на адрес SalesDrive, ссылки способов доставки на другие сайты его не получают.
 
-Загруженный файл можно привязать по `key`: `ttnFileKey` в `/orders/:id/ttn`, `screenshotKey` в `/placement` и `/marketplace`, `screenshotKeys` в `POST /tickets`.
+Загруженный файл можно привязать по `key`: `ttnFileKey` в `/orders/:id/ttn`, `screenshotKey` в `/placement`, `screenshotKeys` в `POST /tickets`.
 В ответе по заданию поле `ttnFileDownloadUrl` - готовая ссылка на PDF ТТН.
 `GET /api/health?deep=1` проверяет доступ к бакету.
 

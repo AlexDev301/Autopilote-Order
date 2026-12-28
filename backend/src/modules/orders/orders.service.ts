@@ -35,7 +35,6 @@ import type {
   ClaimDto,
   ListOrdersQuery,
   UnavailableDto,
-  MarketplaceResultDto,
   PlacementResultDto,
   TtnDto,
   UpdateOrderDto
@@ -448,7 +447,7 @@ export async function heartbeat(
   if (progress.beforeSubmit) return checkBeforeSubmit(id, claimToken);
   const now = new Date();
   let { count } = await prisma.order.updateMany({
-    where: { id, taskStatus: { in: ['PROCESSING', 'TTN_RECEIVED'] }, claimToken },
+    where: { id, taskStatus: 'PROCESSING', claimToken },
     data: { lockedAt: now, ...(progress.step && { basStep: progress.step, basStepAt: now }) }
   });
   // Исполнитель после placement сам ждёт ТТН (страница TTN шаблона) и продолжает heartbeat, как в RUNNER.md:
@@ -556,7 +555,7 @@ export async function reportPlacement(id: number, dto: PlacementResultDto, auth:
   if (dto.success) {
     // Отправка по нашей ТТН (номер/файл ввели при оформлении) - ждать ТТН от поставщика не нужно
     const ttnKnown = order.ttnMode === 'OWN_TTN' && Boolean(order.deliveryNumber);
-    const next: TaskStatus = !ttnKnown ? 'WAITING_TTN' : order.setupTransportNumber ? 'TTN_RECEIVED' : 'COMPLETED';
+    const next: TaskStatus = ttnKnown ? 'COMPLETED' : 'WAITING_TTN';
     // Мониторинг у поставщика: первые проверки статуса и ТТН - через интервалы из карточки поставщика.
     // Если ТТН ищет шаблон «Ожидание ТТН», ждём её ttnWaitHours, иначе TTN_TIMEOUT_MIN
     const supplierId = dto.supplierId ?? order.supplierId;
@@ -580,11 +579,8 @@ export async function reportPlacement(id: number, dto: PlacementResultDto, auth:
           statusMonitorDone: false,
           errorMessage: null,
           failReason: null,
-          // TTN_RECEIVED - BAS дальше ставит ТТН на маркетплейс: отсчёт для alarmStaleMarketplace (heartbeat продлевает)
-          lockedAt: next === 'TTN_RECEIVED' ? new Date() : null,
-          // TODO(review): токен сохраняется в WAITING_TTN и TTN_RECEIVED - тот же поток BAS потом присылает ТТН
-          // и результат маркетплейса. Иначе /ttn по API-ключу при CLAIM_TOKEN_REQUIRED стал бы невозможен.
-          ...(next === 'COMPLETED' && release),
+          // До получения ТТН поставщика этот же исполнитель может прислать номер по своему токену.
+          ...(ttnKnown ? release : { lockedAt: null }),
           status: ttnKnown ? 'DELIVERING' : 'CONFIRMED'
         }
       });
@@ -601,7 +597,7 @@ export async function reportPlacement(id: number, dto: PlacementResultDto, auth:
       // Повтор того же отчёта (BAS переслал запрос после таймаута) - отвечаем текущим состоянием
       const fresh = await findOrThrow(id);
       const sameOrder = (fresh.supplierOrderId ?? null) === (dto.supplierOrderId ?? null);
-      if (sameOrder && ['WAITING_TTN', 'TTN_RECEIVED', 'COMPLETED'].includes(fresh.taskStatus)) return getById(id, false, false, auth);
+      if (sameOrder && ['WAITING_TTN', 'COMPLETED'].includes(fresh.taskStatus)) return getById(id, false, false, auth);
       throw HttpError.conflict(fresh.taskStatus === 'PROCESSING' ? CLAIM_CONFLICT : `Задание в статусе ${fresh.taskStatus}, ожидался PROCESSING`);
     }
     // A refusal may have arrived while the browser was submitting the order.
@@ -779,8 +775,6 @@ export async function setTtn(id: number, rawDto: TtnDto, auth: AuthContext | und
   if (dto.ttnFileKey) await files.getByKey(dto.ttnFileKey, 'TTN');
   const ttnChanged = order.deliveryNumber !== dto.deliveryNumber;
 
-  // Ставить ТТН на маркетплейс нужно, только если отмечено в CRM
-  const next: TaskStatus = order.setupTransportNumber ? 'TTN_RECEIVED' : 'COMPLETED';
   const pending = ttnChanged ? await crm.prepareTtn(order, dto.deliveryNumber, dto.carrier) : null;
   const { count } = await prisma.$transaction(async tx => {
     const result = await tx.order.updateMany({
@@ -790,13 +784,11 @@ export async function setTtn(id: number, rawDto: TtnDto, auth: AuthContext | und
         ...(ttnChanged && ttnPdf.resetForNumber),
         ...(dto.ttnFileUrl !== undefined && { ttnFileUrl: dto.ttnFileUrl }),
         ...(dto.ttnFileKey && { ttnFileKey: dto.ttnFileKey, ttnPdfLastError: null, ttnPdfNextAt: null }),
-        taskStatus: next,
+        taskStatus: 'COMPLETED',
         ttnDeadline: null,
         errorMessage: null,
         status: 'DELIVERING',
-        // TTN_RECEIVED - отсчёт для alarmStaleMarketplace (heartbeat продлевает)
-        ...(next === 'TTN_RECEIVED' && { lockedAt: new Date() }),
-        ...(next === 'COMPLETED' && release)
+        ...release
       }
     });
     if (result.count && pending) await crm.enqueue(pending, tx);
@@ -805,7 +797,7 @@ export async function setTtn(id: number, rawDto: TtnDto, auth: AuthContext | und
   if (!count) {
     const fresh = await findOrThrow(id);
     // Повтор того же отчёта
-    if (fresh.deliveryNumber === dto.deliveryNumber && ['TTN_RECEIVED', 'COMPLETED'].includes(fresh.taskStatus)) return getById(id, false, false, auth);
+    if (fresh.deliveryNumber === dto.deliveryNumber && fresh.taskStatus === 'COMPLETED') return getById(id, false, false, auth);
     if (auth?.type === 'apiKey' && fresh.taskStatus === 'PROCESSING') {
       throw HttpError.conflict('Сначала отправьте результат размещения (POST /orders/:id/placement), затем ТТН');
     }
@@ -840,45 +832,6 @@ export async function attachTtnFile(
   return { file: stored, order: await getById(id, false, false, auth) };
 }
 
-/** Результат установки ТТН на маркетплейс */
-export async function reportMarketplace(id: number, dto: MarketplaceResultDto, auth: AuthContext | undefined) {
-  const order = await findOrThrow(id);
-  const owner = ownerWhere(auth, dto.claimToken, id);
-
-  const { count } = await prisma.order.updateMany({
-    where: { id, taskStatus: 'TTN_RECEIVED', ...owner },
-    data: {
-      taskStatus: dto.success ? 'COMPLETED' : 'FAILED',
-      errorMessage: dto.success ? null : dto.error,
-      failReason: dto.success ? null : 'MARKETPLACE_FAILED',
-      ...release
-    }
-  });
-  if (!count) {
-    const fresh = await findOrThrow(id);
-    const replay = dto.success
-      ? fresh.taskStatus === 'COMPLETED'
-      : fresh.taskStatus === 'FAILED' && fresh.failReason === 'MARKETPLACE_FAILED';
-    if (replay) return getById(id, false, false, auth);
-    throw HttpError.conflict(fresh.taskStatus === 'TTN_RECEIVED' ? CLAIM_CONFLICT : `Задание в статусе ${fresh.taskStatus}, ожидался TTN_RECEIVED`);
-  }
-
-  if (!dto.success) {
-    await crm.enqueueStatus(order, await settings.ownStatusId('ON_FAILED'), 'marketplace-failed');
-    await tickets.raise({
-      title: `Ошибка установки ТТН на маркетплейс (CRM #${order.originalId})`,
-      message: dto.error,
-      source: auth?.type === 'apiKey' ? 'BAS' : 'PANEL',
-      severity: 'HIGH',
-      orderId: id,
-      dedupeKey: `order:${id}:marketplace`,
-      screenshots: screenshotsFrom(dto)
-    });
-    await attachScreenshots(id, [dto.screenshotKey]);
-  }
-  return getById(id, false, false, auth);
-}
-
 // ---------------------------------------------------------------------------
 // Панель
 // ---------------------------------------------------------------------------
@@ -891,7 +844,7 @@ const MANUAL_TRANSITIONS: Record<'NEW' | 'CANCELED', TaskStatus[]> = {
 };
 
 /** Пока BAS работает с заданием, данные для оформления (поставщик, ТТН, режим ТТН) менять нельзя */
-const LOCKED_STATUSES: TaskStatus[] = ['PROCESSING', 'TTN_RECEIVED'];
+const LOCKED_STATUSES: TaskStatus[] = ['PROCESSING'];
 
 /** Кто меняет задание из панели/бота: от роли зависит право на повтор с force */
 export type OrderActor = { role: UserRole };
@@ -1142,29 +1095,6 @@ export async function releaseStaleLocks() {
         dedupeKey: `order:${o.id}:stale`
       });
     }
-  }
-  return stale.length;
-}
-
-/**
- * BAS получил ТТН (TTN_RECEIVED) и должен поставить её на маркетплейс, но не отчитался и не слал heartbeat
- * дольше TASK_LOCK_TIMEOUT_MIN. Статус не меняем: заказ у поставщика и ТТН уже есть - только тикет.
- */
-export async function alarmStaleMarketplace() {
-  const threshold = new Date(Date.now() - env.TASK_LOCK_TIMEOUT_MIN * 60_000);
-  const stale = await prisma.order.findMany({
-    where: { taskStatus: 'TTN_RECEIVED', lockedAt: { lt: threshold } },
-    select: { id: true, originalId: true, deliveryNumber: true }
-  });
-  for (const o of stale) {
-    await tickets.raise({
-      title: `ТТН не поставлена на маркетплейс (CRM #${o.originalId})`,
-      message: `Исполнитель не поставил ТТН ${o.deliveryNumber ?? ''} на маркетплейс за ${env.TASK_LOCK_TIMEOUT_MIN} мин. Поставьте вручную или верните задание исполнитель.`,
-      source: 'BACKEND',
-      severity: 'HIGH',
-      orderId: o.id,
-      dedupeKey: `order:${o.id}:marketplace-stale`
-    });
   }
   return stale.length;
 }

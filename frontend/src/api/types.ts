@@ -62,13 +62,12 @@ export const TASK_STATUSES = [
   'AWAITING_DECISION',
   'PROCESSING',
   'WAITING_TTN',
-  'TTN_RECEIVED',
   'COMPLETED',
   'OWN_STOCK',
   'FAILED',
   'CANCELED'
 ] as const;
-export type TaskStatus = (typeof TASK_STATUSES)[number];
+export type TaskStatus = (typeof TASK_STATUSES)[number] | 'TTN_RECEIVED'; // Старые записи
 
 export type FailReason =
   | 'OUT_OF_STOCK'
@@ -214,7 +213,6 @@ export interface Order {
   ttnPdfLastError: string | null;
   crmStatusId: number | null;
   autoOrder: boolean;
-  setupTransportNumber: boolean;
   recipientName: string | null;
   recipientPhone: string | null;
   deliveryCity: string | null;
@@ -318,7 +316,6 @@ export interface OrdersQuery {
   taskStatus?: (TaskStatus | 'WAITING_TOP_UP' | 'REFUSED')[];
   supplierId?: number;
   autoOrder?: boolean;
-  setupTransportNumber?: boolean;
   search?: string;
   createdFrom?: string;
   createdTo?: string;

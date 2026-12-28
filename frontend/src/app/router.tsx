@@ -19,6 +19,7 @@ const FilesPage = lazy(() => import('@/features/files/FilesPage'));
 const CrmPage = lazy(() => import('@/features/crm/CrmPage'));
 const BlackboxPage = lazy(() => import('@/features/blackbox/BlackboxPage'));
 const SettingsPage = lazy(() => import('@/features/settings/SettingsPage'));
+const MarketplacesPage = lazy(() => import('@/features/marketplaces/MarketplacesPage'));
 const RunnersPage = lazy(() => import('@/features/runners/RunnersPage'));
 const ApiKeysPage = lazy(() => import('@/features/api-keys/ApiKeysPage'));
 const UsersPage = lazy(() => import('@/features/users/UsersPage'));
@@ -67,6 +68,14 @@ export const router = createBrowserRouter([
               { path: 'crm', element: <CrmPage /> },
               { path: 'blackbox', element: <BlackboxPage /> },
               { path: 'settings', element: <SettingsPage /> },
+              {
+                path: 'marketplaces',
+                element: (
+                  <RequireRole roles={['ADMIN']}>
+                    <MarketplacesPage />
+                  </RequireRole>
+                )
+              },
               {
                 path: 'runners',
                 element: (

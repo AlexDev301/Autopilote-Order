@@ -1,0 +1,404 @@
+import { randomUUID } from "node:crypto";
+import { isIP } from "node:net";
+import { z } from "zod";
+import { prisma } from "@/lib/prisma";
+import { decryptJson, encryptJson, sha256 } from "@/lib/crypto";
+import { HttpError } from "@/shared/errors/http-error";
+import type {
+  MarketplaceAccount,
+  Prisma,
+  Ticket,
+} from "@/generated/prisma/client";
+import { getCatalog, type Site } from "@/modules/crm/sites";
+import { hasScopes } from "@/modules/api-keys/api-key.scopes";
+import { publishTicket } from "@/modules/tickets/tickets.service";
+
+export const scopes = [
+  "orders:write",
+  "suppliers:credentials",
+  "suppliers:read",
+] as const;
+const url = z
+  .string()
+  .trim()
+  .max(2048)
+  .refine((value) => {
+    try {
+      const u = new URL(value);
+      return (
+        u.protocol === "https:" &&
+        !u.username &&
+        !u.password &&
+        !u.port &&
+        !isIP(u.hostname) &&
+        /^[a-z0-9.-]+\.[a-z]{2,}$/i.test(u.hostname) &&
+        !/\.(local|localhost|internal|lan|home|invalid)$/i.test(u.hostname)
+      );
+    } catch {
+      return false;
+    }
+  }, "Укажите HTTPS-адрес публичного сайта");
+const selector = z.string().trim().min(1).max(512);
+const extra = z.string().trim().max(512).default("");
+export const templateSchema = z
+  .object({
+    loginUrl: url,
+    openSelector: extra,
+    loginSelector: selector,
+    nextSelector: extra,
+    passwordSelector: selector,
+    submitSelector: selector,
+    successSelector: selector,
+    balanceUrl: url,
+    dismissSelector: extra,
+    clicks: z.array(selector).max(8).default([]),
+    waitMs: z.int().min(0).max(30000).default(3000),
+    balanceSelector: selector,
+  })
+  .strict();
+export const form = z
+  .object({
+    name: z.string().trim().min(1).max(100),
+    runnerId: z.int().positive(),
+    siteKey: z.string().min(1).max(512).nullable(),
+    enabled: z.boolean(),
+    threshold: z
+      .number()
+      .min(0)
+      .max(999999999999.99)
+      .multipleOf(0.01)
+      .nullable(),
+    intervalMin: z.int().min(1).max(10080),
+    template: templateSchema,
+    login: z.string().trim().min(1).max(320).optional(),
+    password: z.string().min(1).max(1024).optional(),
+    revision: z.int().positive().optional(),
+  })
+  .strict();
+const errors = {
+  LOGIN:
+    "Не удалось войти. Проверьте доступ, поля входа и возможный запрос 2FA.",
+  PAGE: "Не удалось открыть страницу баланса. Проверьте адрес и шаги шаблона.",
+  VALUE: "Не удалось прочитать одну сумму. Проверьте селектор баланса.",
+  TIMEOUT: "Истекло время проверки. Проверьте доступность сайта и шаблон.",
+  BROWSER: "Не удалось запустить браузер исполнителя.",
+};
+const ticketId = z.uuid();
+export const resultSchema = z.union([
+  z.object({ token: ticketId, value: z.string().min(1).max(160) }).strict(),
+  z
+    .object({
+      token: ticketId,
+      error: z.enum(
+        Object.keys(errors) as [
+          keyof typeof errors,
+          ...(keyof typeof errors)[],
+        ],
+      ),
+    })
+    .strict(),
+]);
+
+// Разрешена ровно одна сумма. Две цифры из разных полей нельзя склеивать.
+export function amount(raw: string): number | null {
+  const clean = raw
+    .replace(/[−–]/gu, "-")
+    .replace(/[\u00a0\u202f]/gu, " ")
+    .trim()
+    .replace(
+      /^(?:баланс|мой баланс|мій баланс|доступно|доступний баланс|остаток|balance)\s*[:=]?\s*/iu,
+      "",
+    )
+    .replace(/^(?:грн\.?|₴|UAH)\s*/iu, "")
+    .replace(/\s*(?:грн\.?|₴|UAH)$/iu, "")
+    .trim();
+  if (
+    !/^[+-]?\s*(?:\d+|\d{1,3}(?: \d{3})+)(?:[.,]\d{1,2})?$/.test(clean) &&
+    !/^[+-]?\s*\d{1,3}(?:,\d{3})+\.\d{1,2}$/.test(clean) &&
+    !/^[+-]?\s*\d{1,3}(?:\.\d{3})+,\d{1,2}$/.test(clean)
+  )
+    return null;
+  const n = Number(
+    clean
+      .replace(/\s/g, "")
+      .replace(/[.,](?=\d{3}(?:[.,]|$))/g, "")
+      .replace(",", "."),
+  );
+  return Number.isFinite(n) && Math.abs(n) < 1e12 ? n : null;
+}
+
+const siteKey = (field: string, s: Site) =>
+  field + (s.id ? ":id:" + s.id : ":name:" + s.name);
+async function choices() {
+  const [catalog, keys] = await Promise.all([
+    getCatalog(),
+    prisma.apiKey.findMany({
+      where: {
+        revokedAt: null,
+        isActive: true,
+        OR: [{ expiresAt: null }, { expiresAt: { gt: new Date() } }],
+      },
+      select: { id: true, name: true, prefix: true, scopes: true },
+      orderBy: { id: "asc" },
+    }),
+  ]);
+  return {
+    sites: catalog.sites.map((s) => ({
+      value: siteKey(catalog.field, s),
+      label: s.name + (s.id ? " (#" + s.id + ")" : ""),
+      active: s.active,
+    })),
+    runners: keys
+      .filter((k) => hasScopes(k.scopes, [...scopes]))
+      .map((k) => ({ value: String(k.id), label: k.name + " · " + k.prefix })),
+  };
+}
+function present(row: MarketplaceAccount) {
+  const { credentials: _secret, leaseHash: _hash, ...data } = row;
+  return { ...data, checking: !!row.leaseUntil && row.leaseUntil > new Date() };
+}
+export async function list() {
+  const [options, rows] = await Promise.all([
+    choices(),
+    prisma.marketplaceAccount.findMany({ orderBy: { id: "asc" } }),
+  ]);
+  return { ...options, items: rows.map(present) };
+}
+const conflict = () =>
+  HttpError.conflict("Кабинет изменён. Обновите страницу.");
+const release = { leaseUntil: null, leaseHash: null };
+const prefix = (id: number) => "market-balance:" + id + ":";
+const close = (tx: Prisma.TransactionClient, id: number, suffix = "") =>
+  tx.ticket.updateMany({
+    where: {
+      dedupeKey: { startsWith: prefix(id) + suffix },
+      status: { not: "CLOSE" },
+    },
+    data: { status: "CLOSE", resolvedAt: new Date() },
+  });
+
+export async function save(id: number | null, dto: z.infer<typeof form>) {
+  const { login, password, revision, ...data } = dto;
+  const prev = id
+    ? await prisma.marketplaceAccount.findUnique({ where: { id } })
+    : null;
+  if (id && (!prev || revision !== prev.revision)) throw conflict();
+  const options = await choices();
+  if (
+    !options.runners.some((k) => k.value === String(dto.runnerId)) &&
+    (dto.enabled || prev?.runnerId !== dto.runnerId)
+  )
+    throw HttpError.badRequest(
+      "Выберите активный ключ исполнителя с доступом к кабинетам.",
+    );
+  if (
+    dto.siteKey &&
+    prev?.siteKey !== dto.siteKey &&
+    !options.sites.some((s) => s.value === dto.siteKey && s.active)
+  )
+    throw HttpError.badRequest("Сайт отсутствует в активном справочнике CRM.");
+  const prior = prev ? templateSchema.parse(prev.template) : null;
+  const hostChanged =
+    prior &&
+    (new URL(prior.loginUrl).origin !== new URL(dto.template.loginUrl).origin ||
+      new URL(prior.balanceUrl).origin !==
+        new URL(dto.template.balanceUrl).origin);
+  if (
+    !!login !== !!password ||
+    ((!prev || hostChanged || dto.runnerId !== prev.runnerId) &&
+      !(login && password))
+  )
+    throw HttpError.badRequest(
+      "Укажите логин и пароль. При смене сайта или исполнителя их нужно ввести заново.",
+    );
+  const credentials =
+    login && password ? encryptJson({ login, password }) : prev!.credentials;
+  if (!prev)
+    return present(
+      await prisma.marketplaceAccount.create({
+        data: { ...data, credentials },
+      }),
+    );
+  const reset = !!login || hostChanged;
+  return prisma.$transaction(async (tx) => {
+    const updated = await tx.marketplaceAccount.updateMany({
+      where: { id: prev.id, revision },
+      data: {
+        ...data,
+        credentials,
+        ...release,
+        revision: { increment: 1 },
+        nextAt: new Date(),
+        ...(reset && {
+          balance: null,
+          balanceAt: null,
+          checkedAt: null,
+          history: [],
+          error: null,
+        }),
+        ...((reset || !data.enabled) && { level: "OK", error: null }),
+      },
+    });
+    if (!updated.count) throw conflict();
+    if (reset || !data.enabled) await close(tx, prev.id);
+    return present(
+      await tx.marketplaceAccount.findUniqueOrThrow({ where: { id: prev.id } }),
+    );
+  });
+}
+
+export async function remove(id: number, revision: number) {
+  await prisma.$transaction(async (tx) => {
+    if (
+      !(await tx.marketplaceAccount.deleteMany({ where: { id, revision } }))
+        .count
+    )
+      throw conflict();
+    await close(tx, id);
+  });
+}
+
+export async function requestCheck(id: number) {
+  const now = new Date();
+  const r = await prisma.marketplaceAccount.updateMany({
+    where: {
+      id,
+      enabled: true,
+      OR: [{ leaseUntil: null }, { leaseUntil: { lte: now } }],
+    },
+    data: { nextAt: now },
+  });
+  if (!r.count)
+    throw HttpError.conflict(
+      "Проверка уже выполняется или мониторинг выключен.",
+    );
+}
+
+// Выдача атомарна даже при нескольких репликах runner с одним ключом.
+export async function claim(runnerId: number) {
+  const token = randomUUID();
+  return prisma.$transaction(async (tx) => {
+    const [row] = await tx.$queryRaw<{ id: number }[]>`
+      SELECT id FROM marketplace_accounts WHERE runner_id=${runnerId} AND enabled
+        AND next_at <= (now() AT TIME ZONE 'UTC')
+        AND (lease_until IS NULL OR lease_until <= (now() AT TIME ZONE 'UTC'))
+      ORDER BY next_at, id LIMIT 1 FOR UPDATE SKIP LOCKED`;
+    if (!row) return null;
+    const account = await tx.marketplaceAccount.update({
+      where: { id: row.id },
+      data: {
+        leaseHash: sha256(token),
+        leaseUntil: new Date(Date.now() + 180_000),
+      },
+    });
+    const access = decryptJson<{ login: string; password: string }>(
+      account.credentials,
+    );
+    if (!access) throw HttpError.conflict("Сохраните данные входа заново.");
+    return {
+      id: account.id,
+      token,
+      revision: account.revision,
+      template: templateSchema.parse(account.template),
+      ...access,
+    };
+  });
+}
+const money = (value: number) => value.toFixed(2) + " грн";
+export async function report(
+  runnerId: number,
+  id: number,
+  input: z.infer<typeof resultSchema>,
+) {
+  const value = "value" in input ? amount(input.value) : null;
+  const error =
+    "error" in input
+      ? errors[input.error]
+      : value === null
+        ? errors.VALUE
+        : null;
+  const notification = await prisma.$transaction(async (tx) => {
+    const now = new Date();
+    const lease = await tx.marketplaceAccount.updateMany({
+      where: {
+        id,
+        runnerId,
+        enabled: true,
+        leaseHash: sha256(input.token),
+        leaseUntil: { gt: now },
+      },
+      data: release,
+    });
+    if (!lease.count)
+      throw HttpError.conflict(
+        "Проверка уже закрыта, устарела или выдана другому исполнителю.",
+      );
+    const row = await tx.marketplaceAccount.findUniqueOrThrow({
+      where: { id },
+    });
+    const threshold = row.threshold?.toNumber() ?? null;
+    const level =
+      value === null
+        ? row.level
+        : value < 0
+          ? "NEGATIVE"
+          : threshold !== null && value <= threshold
+            ? "LOW"
+            : "OK";
+    const history = [
+      { at: now.toISOString(), value, error },
+      ...(Array.isArray(row.history) ? row.history : []),
+    ].slice(0, 100);
+    await tx.marketplaceAccount.update({
+      where: { id },
+      data: {
+        history,
+        level,
+        error,
+        checkedAt: now,
+        nextAt: new Date(now.getTime() + row.intervalMin * 60_000),
+        ...(value !== null && { balance: value, balanceAt: now }),
+      },
+    });
+    let ticket: Ticket | null = null;
+    if (error) {
+      if (!row.error)
+        ticket = await tx.ticket.create({
+          data: {
+            source: "BACKEND",
+            severity: "HIGH",
+            dedupeKey: prefix(id) + "error",
+            title: "Не удалось проверить баланс · " + row.name,
+            massage: error,
+          },
+        });
+    } else if (value !== null) {
+      if (row.error) await close(tx, id, "error");
+      if (level !== row.level) {
+        await close(tx, id, "amount");
+        if (level !== "OK" && !(row.level === "NEGATIVE" && level === "LOW")) {
+          const negative = level === "NEGATIVE";
+          ticket = await tx.ticket.create({
+            data: {
+              source: "BACKEND",
+              severity: negative ? "CRITICAL" : "HIGH",
+              dedupeKey: prefix(id) + "amount:" + level,
+              title:
+                (negative ? "Отрицательный баланс" : "Низкий баланс") +
+                " · " +
+                row.name,
+              massage:
+                "Баланс маркетплейса " +
+                money(value) +
+                (threshold === null ? "" : ". Порог " + money(threshold)) +
+                ".",
+            },
+          });
+        }
+      }
+    }
+    return ticket;
+  });
+  if (notification) publishTicket(notification);
+  return { ok: true, read: value !== null };
+}

@@ -24,7 +24,7 @@
 5. Делать скриншоты, где указано (`screenshot` у шага), и при любой ошибке; загружать их `POST /api/files`.
 6. Отчитаться: `POST /api/orders/:id/placement` (успех с номером заказа или ошибка с причиной).
 7. Если ТТН создаёт поставщик - дождаться её на сайте и отправить `POST /api/orders/:id/ttn`.
-8. Если задание перешло в `TTN_RECEIVED` - поставить ТТН на маркетплейсе и отправить `POST /api/orders/:id/marketplace`.
+8. После `COMPLETED` завершить работу с заданием. Дальнейшую передачу номера выполняет SalesDrive.
 9. Товара нет / другая цена - `POST /api/orders/:id/unavailable`. Сайт изменился (элемент не найден) - `POST /api/orders/:id/template-mismatch`.
 10. Сохранять cookies кабинета поставщика после входа (`PUT /api/suppliers/:id/cookies`) и использовать их в следующий раз.
 11. Между заданиями брать **проверки** заказов у поставщика: `POST /api/checks/claim` → план → `POST /api/checks/:id/result`
@@ -72,7 +72,7 @@
 | `429` | лимит запросов ключа - подождать `Retry-After` секунд и повторить |
 | `5xx`, таймаут, обрыв | повторить тот же запрос через 5, 15, 30, 60 с (до ~5 раз). Отчёты идемпотентны - повтор безопасен |
 
-**Идемпотентность.** Повтор `placement` (с тем же `supplierOrderId`), `ttn` (тот же номер), `marketplace`, `heartbeat`
+**Идемпотентность.** Повтор `placement` (с тем же `supplierOrderId`), `ttn` (тот же номер), `heartbeat`
 после сетевой ошибки возвращает `200` и не создаёт дублей в CRM. Поэтому при сетевой ошибке **всегда повторять отчёт**,
 а не оформлять заказ заново.
 
@@ -80,19 +80,15 @@
 
 ## 4. Жизненный цикл задания
 
-```
-NEW ──claim──▶ PROCESSING ──placement ok──▶ WAITING_TTN ──ttn──▶ COMPLETED            (ТТН создаёт поставщик)
-                   │                     ├──▶ COMPLETED                                   (наша ТТН уже передана поставщику)
-                   │                     └──▶ TTN_RECEIVED ──marketplace ok──▶ COMPLETED  (нужно поставить ТТН на маркетплейсе)
-                   └──placement fail / unavailable──▶ FAILED
-```
+- Собственная ТТН передана при оформлении. После успешного отчёта задание получает `COMPLETED`.
+- ТТН создаёт поставщик. После размещения задание переходит в `WAITING_TTN`. Когда номер получен, сервис завершает задание и при включённой записи ставит ТТН в очередь отправки в SalesDrive.
+- При ошибке оформления или истечении срока ожидания ТТН задание получает `FAILED`.
 
 | `taskStatus` | Что значит для исполнителя |
 |---|---|
 | `NEW` | в очереди, исполнитель его не трогает (claim выдаст сам) |
 | `PROCESSING` | взято вами: оформляйте, шлите heartbeat |
 | `WAITING_TTN` | заказ размещён, ждём ТТН поставщика: найти ТТН в кабинете → `POST /ttn` |
-| `TTN_RECEIVED` | ТТН есть, нужно поставить её на маркетплейсе → `POST /marketplace` |
 | `COMPLETED` | готово, больше ничего не делать |
 | `FAILED` | ошибка (оператор разберёт) - не трогать |
 | `CANCELED`, `AWAITING_DECISION`, `OWN_STOCK` | не для исполнителя (claim такие не выдаёт) |
@@ -118,7 +114,6 @@ loop:
      result = run_plan(task, plan)             # раздел 7
      rep = POST /orders/{id}/placement {success:true, supplierOrderId: result.supplierOrderId, vars: reported_vars}
      if rep.taskStatus == "WAITING_TTN":  wait_supplier_ttn(task)        # раздел 10
-     if rep.taskStatus == "TTN_RECEIVED": set_marketplace_ttn(task)      # раздел 11
   catch Unavailable as e:   POST /orders/{id}/unavailable {...}
   catch CartMismatch as e:  POST /orders/{id}/placement {success:false, reason:"CART_MISMATCH", error, screenshotKey}
   catch SiteChanged as e:   POST /orders/{id}/template-mismatch {...}; POST /placement {success:false, reason:"SITE_CHANGED", ...}
@@ -150,7 +145,6 @@ loop:
   "supplierId": 3, "supplier": { "id": 3, "name": "Фортуна", "ttnMode": "BOTH" },
   "ttnMode": "OWN_TTN", "ttnFileRequired": true,
   "deliveryNumber": "20450000000001", "ttnFileDownloadUrl": "https://…",
-  "setupTransportNumber": false,
   "items": [{ "id": 7, "name": "Кросівки", "sku": "AB-1", "variant": "42", "quantity": 2, "price": "1250.00" }],
   "plan": { … }
 }
@@ -204,7 +198,7 @@ loop:
 | `charged` | сколько списано с баланса у поставщика за этот заказ (число или строка с сайта: «-1 250,50 грн»; знак не важен) |
 | `balance` | баланс кабинета после списания |
 
-Ответ - задание с новым `taskStatus` (`WAITING_TTN` / `TTN_RECEIVED` / `COMPLETED` / `FAILED` / `NEW` при retryable).
+Ответ - задание с новым `taskStatus` (`WAITING_TTN` / `COMPLETED` / `FAILED` / `NEW` при retryable).
 
 ### 6.5 `POST /api/orders/:id/unavailable` - нет товара / другая цена
 
@@ -241,7 +235,7 @@ loop:
 { "deliveryNumber": "20450000000001", "ttnFileKey": "auto-order/ttn/…pdf", "carrier": "novaposhta" }
 ```
 Только из `WAITING_TTN` (раньше `placement` → `409`). `deliveryNumber` 5-64 символа. PDF - `ttnFileKey` (после загрузки) или `ttnFileUrl` (http/https), необязательно.
-`carrier`: `novaposhta` | `ukrposhta` | `meest` | `rozetka_delivery` (по умолчанию - из заявки). Ответ - задание (`COMPLETED` или `TTN_RECEIVED`).
+`carrier`: `novaposhta` | `ukrposhta` | `meest` | `rozetka_delivery` (по умолчанию - из заявки). Ответ - задание (`COMPLETED`).
 
 ### 6.8 `POST /api/orders/:id/ttn-file` - загрузить PDF ТТН поставщика
 
@@ -252,14 +246,6 @@ loop:
 Если поставщику нужно загрузить **нашу** ТТН (PDF), ссылка уже есть в плане: шаг `UPLOAD` со значением `value` (подписанная ссылка, живёт ограниченное время).
 Скачать файл по ссылке во временную папку и загрузить в `input[type=file]`.
 Ссылка истекла (403 от хранилища) → `GET /api/orders/:id/plan` заново. Файла нет совсем → `POST /ttn-file/fetch` (сервис перекачает из CRM), затем план заново.
-
-### 6.10 `POST /api/orders/:id/marketplace` - ТТН на маркетплейсе
-
-```json
-{ "success": true }
-{ "success": false, "error": "Маркетплейс не принял ТТН", "screenshotKey": "…" }
-```
-Только из `TTN_RECEIVED`. Успех → `COMPLETED`, ошибка → `FAILED` + тикет.
 
 ### 6.11 `POST /api/files` - загрузить скриншот / файл
 
@@ -603,7 +589,7 @@ run_block(block):
 3. Номер есть → (по желанию скачать PDF ТТН поставщика → `POST /ttn-file`) → `POST /ttn {deliveryNumber}`.
    Номер проверяется: латиница и цифры, не меньше 8 цифр (пробелы и дефисы убираются). Текст из ячейки («Не готова», «Очікує»)
    → **400**: ТТН ещё нет, ждать дальше.
-4. Ответ `TTN_RECEIVED` → раздел 11, `COMPLETED` → готово.
+4. Получив `COMPLETED`, завершить работу с заданием.
 
 Если `ttnMode = OWN_TTN` - номер (и PDF, если `ttnFileRequired`) **наш**: он уже в значениях шагов оформления (`ttn.number`, `UPLOAD` с `ttn.fileUrl`). `/ttn` не вызывать.
 
@@ -645,14 +631,6 @@ loop (между заданиями или отдельным потоком):
 - `409` - проверка уже закрыта или взята другим (чужой `checkToken`): бросить её.
 - Ключу нужно право `orders:write`.
 
-## 11. Маркетплейс (`TTN_RECEIVED`)
-
-Задание с «Авто ТТН» (`setupTransportNumber: true`) после получения ТТН нужно отметить на маркетплейсе.
-Номер - `deliveryNumber` задания. Выполнить шаги маркетплейса (если описаны в шаблоне - по плану) → `POST /marketplace {success:true}`
-или `{success:false, error, screenshotKey}`. Heartbeat - и на этом этапе (без него через 15 мин будет тикет).
-
----
-
 ## 12. Оплата поставщику
 
 `plan.supplierPayment.mode`:
@@ -679,7 +657,7 @@ loop (между заданиями или отдельным потоком):
 
 - [ ] `whoami` возвращает ключ с нужными scopes.
 - [ ] `claimToken` передаётся во всех запросах по заданию (заголовок `X-Claim-Token`).
-- [ ] Heartbeat идёт в фоне всё время работы с заданием (и пока ждём ТТН / ставим на маркетплейс), с `step`.
+- [ ] Heartbeat идёт в фоне всё время работы с заданием (и пока ждём ТТН), с `step`.
 - [ ] Сетевая ошибка при отчёте → повтор того же отчёта, а не повтор оформления.
 - [ ] `409` → немедленно бросить задание.
 - [ ] После клика «Оформить» никаких `retryable: true`.
@@ -706,7 +684,7 @@ loop (между заданиями или отдельным потоком):
 ## 15. Справочник
 
 **`failReason` задания:** `AUTH_FAILED`, `SITE_CHANGED`, `PRICE_CHANGED`, `OUT_OF_STOCK`, `CART_MISMATCH`, `PAYMENT_METHOD_MISMATCH`, `OTHER`,
-`NO_RESPONSE` (нет heartbeat), `TTN_TIMEOUT` (не прислали ТТН за `TTN_TIMEOUT_MIN` или, с шаблоном «Ожидание ТТН», за `ttnWaitHours`), `MARKETPLACE_FAILED`.
+`NO_RESPONSE` (нет heartbeat), `TTN_TIMEOUT` (не прислали ТТН за `TTN_TIMEOUT_MIN` или, с шаблоном «Ожидание ТТН», за `ttnWaitHours`).
 
 **Пауза поставщика:** после N ошибок оформления подряд (настройка поставщика) или вручную сервис перестаёт выдавать задания
 этого поставщика - `POST /orders/claim` просто их не возвращает. Скрипту ничего делать не нужно.

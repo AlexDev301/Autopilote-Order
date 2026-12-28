@@ -226,7 +226,7 @@ PATCH принимает `name`, `description`, `scopes`, `allowedIps`, `rateLim
 |---|---|
 | `*` | всё, что доступно по ключу |
 | `orders:read` | чтение заданий и плана |
-| `orders:write` | взять задание, отчёты исполнителя (размещение, ТТН, маркетплейс, нет товара, heartbeat) |
+| `orders:write` | взять задание, отчёты исполнителя (размещение, ТТН, нет товара, heartbeat) |
 | `orders:raw` | исходный JSON заявки CRM (`includeRaw=true`, содержит ПДн) - **не входит** в набор исполнителя |
 | `tickets:read` / `tickets:write` | чтение / создание тикетов |
 | `products:read` / `products:write` | товары |
@@ -257,7 +257,6 @@ PATCH принимает `name`, `description`, `scopes`, `allowedIps`, `rateLim
 | POST | `/orders/:id/ttn-file` | scope:orders:write + files:write | загрузить PDF ТТН (multipart, поле `file`) |
 | GET | `/orders/:id/ttn-file` | scope:orders:read + files:read | 302 на PDF ТТН (или `{ "url": … }`) |
 | POST | `/orders/:id/ttn-file/fetch` | scope:orders:write + files:read | скачать PDF ТТН из SalesDrive заново |
-| POST | `/orders/:id/marketplace` | scope:orders:write | **Исполнитель:** результат установки ТТН на маркетплейс |
 | POST | `/orders/:id/template-mismatch` | scope:orders:write + tickets:write | **Исполнитель:** сайт поставщика изменился → тикет |
 | PATCH | `/orders/:id` | user | ручное управление заданием |
 | POST | `/orders/:id/manual` | user / ADMIN | ручной отказ, статус задания или запись статуса в SalesDrive |
@@ -280,7 +279,7 @@ PATCH принимает `name`, `description`, `scopes`, `allowedIps`, `rateLim
 | `deliveryMethodIds` | `2,3` | ID способов доставки из `/delivery-methods` |
 | `paymentMethodIds` | `1,5` | ID способов оплаты из `/payment-methods` |
 | `includeTotals` | `true` | добавить `totals` по всей выборке |
-| `autoOrder`, `setupTransportNumber` | `true` | |
+| `autoOrder` | `true` | |
 | `search` | `1001` / `0501234567` / ТТН | номер CRM, телефон, ТТН, номер заказа поставщика |
 | `createdFrom`, `createdTo` | `2026-12-01` | |
 | `page`, `limit` | `1`, `50` | |
@@ -329,7 +328,6 @@ PATCH принимает `name`, `description`, `scopes`, `allowedIps`, `rateLim
   "paymentAmount": "1200.00",
   "prepaymentAmount": "0.00",
   "comment": "…",
-  "setupTransportNumber": true,
   "supplierOrderId": null,
   "placedAt": null,
   "attempts": 0,
@@ -378,8 +376,8 @@ PATCH принимает `name`, `description`, `scopes`, `allowedIps`, `rateLim
 `step` (необязательно, до 200 символов) - где исполнитель сейчас, видно в карточке задания. `vars` (необязательно, до 50 ключей: имя с латинской буквы, до 40 символов из букв, цифр и `_`; значения - строка, число, `true/false` или `null`) -
 переменные шаблона с `report: true`; сливаются с уже сохранёнными (`basVars` задания).
 
-Раз в 1-2 мин, пока исполнитель работает с заданием (в т.ч. на этапе маркетплейса) → `{ "ok": true, "lockedUntil": "…" }`.
-Без heartbeat дольше `TASK_LOCK_TIMEOUT_MIN` (15 мин): `PROCESSING` → `FAILED` + тикет; `TTN_RECEIVED` → тикет (статус прежний).
+Раз в 1-2 мин, пока исполнитель работает с заданием → `{ "ok": true, "lockedUntil": "…" }`.
+Если в течение `TASK_LOCK_TIMEOUT_MIN` нет heartbeat, задание в `PROCESSING` обычно переходит в `FAILED` с тикетом.
 
 ### POST `/orders/:id/placement` - результат размещения (исполнитель)
 
@@ -409,8 +407,7 @@ PATCH принимает `name`, `description`, `scopes`, `allowedIps`, `rateLim
 
 Куда переходит задание при успехе:
 - ТТН ещё нет (`SUPPLIER_TTN`) → `WAITING_TTN` (ждём `POST /ttn`);
-- ТТН есть и стоит «Авто ТТН» → `TTN_RECEIVED` (ждём `POST /marketplace`);
-- иначе → `COMPLETED`.
+- собственная ТТН уже есть → `COMPLETED`.
 
 Повтор того же отчёта (тот же `supplierOrderId`) → `200` (идемпотентно). Чужой/старый токен → `409`.
 
@@ -438,23 +435,11 @@ PATCH принимает `name`, `description`, `scopes`, `allowedIps`, `rateLim
 - `ttnFileUrl` (http(s)) или `ttnFileKey` (файл из `POST /files` / `POST /orders/:id/ttn-file`) - необязательно.
 - `carrier`: `novaposhta` | `ukrposhta` | `meest` | `rozetka_delivery` (по умолчанию - из заявки).
 - По API-ключу - только из `WAITING_TTN`. Из `PROCESSING` → `409 «Сначала отправьте результат размещения…»`.
-- Переход: «Авто ТТН» → `TTN_RECEIVED`, иначе → `COMPLETED`. ТТН записывается в CRM.
+- После приёма ТТН задание получает `COMPLETED`. Если запись включена, номер отправляется в SalesDrive через очередь.
 
 ### POST `/orders/:id/ttn-file` - загрузить PDF ТТН
 
 `multipart/form-data`: поле `file` (+ необязательно `claimToken` или заголовок `X-Claim-Token`). Ответ - задание.
-
-### POST `/orders/:id/marketplace` - ТТН на маркетплейсе (исполнитель)
-
-```json
-{ "success": true, "claimToken": "…" }
-```
-
-```json
-{ "success": false, "claimToken": "…", "error": "Маркетплейс не принял ТТН", "screenshotKey": "…" }
-```
-
-Только из `TTN_RECEIVED`: успех → `COMPLETED`, ошибка → `FAILED` (`MARKETPLACE_FAILED`) + тикет.
 
 ### POST `/orders/:id/template-mismatch` - сайт поставщика изменился (исполнитель)
 
@@ -504,7 +489,7 @@ PATCH принимает `name`, `description`, `scopes`, `allowedIps`, `rateLim
 | `ttnMode`, `ttnFileRequired` | режим ТТН этого задания: `OWN_TTN` / `SUPPLIER_TTN` |
 | `skipTtnItemIds` | позиции, на которые не ставить ТТН |
 
-Поставщика, ТТН, режим ТТН, ссылку на файл и `skipTtnItemIds` нельзя менять, пока задание у исполнителя (`PROCESSING`, `TTN_RECEIVED`) → `409`.
+Поставщика, ТТН, режим ТТН, ссылку на файл и `skipTtnItemIds` нельзя менять, пока задание у исполнителя (`PROCESSING`) → `409`.
 
 ### POST `/orders/:id/manual` (панель)
 
@@ -586,9 +571,8 @@ POST /orders/claim                      → задание + claimToken + plan
   ↻ POST /orders/:id/heartbeat          раз в 1-2 мин всё время работы
   [нет товара]  POST /orders/:id/unavailable          → FAILED
   [сайт изменился] POST /orders/:id/template-mismatch  (тикет; затем placement с ошибкой)
-POST /orders/:id/placement              → WAITING_TTN | TTN_RECEIVED | COMPLETED
+POST /orders/:id/placement              → WAITING_TTN | COMPLETED
 POST /orders/:id/ttn                    только если WAITING_TTN (ТТН создаёт поставщик)
-POST /orders/:id/marketplace            только если TTN_RECEIVED («Авто ТТН»)
 ```
 
 - `claimToken` - во всех вызовах после `claim` (тело или `X-Claim-Token`).
@@ -740,7 +724,7 @@ POST /orders/:id/marketplace            только если TTN_RECEIVED («А
 | POST | `/checks/:id/result` | scope:orders:write | `{ checkToken, success, fields?: { supplierStatus?, ttnNumber?, carrier? }, error?, screenshotKey? }` → `{ orderId, kind, applied }` |
 
 - Когда выдаётся: `TTN` - задание в `WAITING_TTN`, раз в `ttnCheckIntervalMin`; `STATUS` - заказ размещён (`WAITING_TTN`,
-  `TTN_RECEIVED`, `COMPLETED`), раз в `statusCheckIntervalMin` в течение `statusCheckDays`, пока статус не `isFinal`/`isCancel`.
+  `COMPLETED`), раз в `statusCheckIntervalMin` в течение `statusCheckDays`, пока статус не `isFinal`/`isCancel`.
   Нужны активный шаблон вида и `supplierOrderId`. Сначала выдаются проверки ТТН.
 - `applied`: `ttn` - ТТН поставлена в задание (как `POST /orders/:id/ttn`); `status` - статус сменился; `crm-status` - статус
   отправлен в CRM; `canceled` - поставщик отменил заказ (тикет HIGH, `supplierCanceledAt`).
@@ -994,7 +978,7 @@ POST /orders/:id/marketplace            только если TTN_RECEIVED («А
 - `crmId` - номер заявки в CRM (`1001` или `#1001`); `orderId` - id задания в сервисе;
 - `hasOrder` - `yes` (только по заказам) / `no` (общие: интеграции, сайт поставщика);
 - `supplierId` - поставщик заказа тикета;
-- `kind` - тип через запятую: `placement`, `unavailable`, `site`, `ttn`, `marketplace`, `stale`, `refusal`, `payment`, `data`, `crm`, `blackbox`, `stock`;
+- `kind` - тип через запятую: `placement`, `unavailable`, `site`, `ttn`, `stale`, `refusal`, `payment`, `data`, `crm`, `blackbox`, `stock`;
 - `search` - текст в заголовке и описании без учёта регистра; число (`1001`, `#1001`) ищет ещё по номеру заказа и номеру тикета;
 - `createdFrom`, `createdTo` - период (ISO-дата).
 В ответе у тикета `order` - `{ id, originalId, taskStatus, supplier {id, name} }`.
@@ -1041,7 +1025,7 @@ POST /orders/:id/marketplace            только если TTN_RECEIVED («А
 - Скриншот задания: `orderId` (задание), `step` («Страница → шаг», до 200 символов), `phase` = `BEFORE` | `AFTER` | `ERROR` | `OTHER`.
   Файл привязывается к заданию, если API-ключ его взял (`X-Claim-Token` или поле `claimToken`); иначе сохраняется без привязки (в ответе `orderId: null`).
   Ключ из `screenshotKey` отчётов об ошибке тоже привязывается к заданию (`phase: ERROR`).
-- По API-ключу `GET /files/:id` и `/download` доступны только для PDF ТТН задания в `PROCESSING` / `WAITING_TTN` / `TTN_RECEIVED` или файла, загруженного этим же ключом; иначе **404**.
+- По API-ключу `GET /files/:id` и `/download` доступны только для PDF ТТН задания в `PROCESSING` / `WAITING_TTN` или файла, загруженного этим же ключом; иначе **404**.
 
 ---
 
@@ -1126,7 +1110,6 @@ POST /orders/:id/marketplace            только если TTN_RECEIVED («А
 | Поле CRM | Ключ по умолчанию | Смысл |
 |---|---|---|
 | Автозамовлення | `avtozamovlenna_2` | передать заявку в сервис (фильтр `filter[avtozamovlenna_2][]=1`) |
-| Авто ТТН | `avtoTTN` | ставить ТТН на маркетплейс |
 | ТТН постачальника | `supplierTTN` | только для справки (`crmSupplierTtn`), на вариант задания не влияет |
 | ID Автозамовлення | `iDAvtozamovlenna` | сервис пишет сюда ID задания |
 | Статус / ошибка / номер у поставщика | `SALESDRIVE_FIELD_TASK_*` | колонки, которые заполняет сервис |
@@ -1330,7 +1313,6 @@ POST /orders/:id/marketplace            только если TTN_RECEIVED («А
 | `NEW` | в очереди | Исполнитель (`claim`) |
 | `PROCESSING` | Исполнитель оформляет заказ | Исполнитель (`placement`, `unavailable`) / watchdog → `FAILED` |
 | `WAITING_TTN` | заказ размещён, ждём ТТН поставщика | Исполнитель (`ttn`) / таймаут → `FAILED` |
-| `TTN_RECEIVED` | ТТН есть, исполнитель ставит её на маркетплейс | Исполнитель (`marketplace`) |
 | `COMPLETED` | готово | - |
 | `FAILED` | ошибка (`failReason`) | панель: `retry` / снять |
 | `CANCELED` | снято (`canceledBy`: `USER`, `CRM`, `REFUSAL`) | панель: `retry` |
@@ -1339,7 +1321,7 @@ POST /orders/:id/marketplace            только если TTN_RECEIVED («А
 
 ### Причины ошибки (`failReason`)
 
-`AUTH_FAILED`, `SITE_CHANGED`, `PRICE_CHANGED`, `OUT_OF_STOCK`, `PAYMENT_METHOD_MISMATCH`, `CART_MISMATCH` (корзина не совпала), `OTHER`, `NO_RESPONSE` (исполнитель пропал), `TTN_TIMEOUT`, `MARKETPLACE_FAILED`.
+`AUTH_FAILED`, `SITE_CHANGED`, `PRICE_CHANGED`, `OUT_OF_STOCK`, `PAYMENT_METHOD_MISMATCH`, `CART_MISMATCH` (корзина не совпала), `OTHER`, `NO_RESPONSE` (исполнитель пропал), `TTN_TIMEOUT`.
 
 ### Статусы для колонки «Статус автозамовлення» в CRM
 
@@ -1351,14 +1333,12 @@ POST /orders/:id/marketplace            только если TTN_RECEIVED («А
 | `WAITING_TTN_PDF` | Очікує PDF ТТН |
 | `PROCESSING` | Оформлюється у постачальника |
 | `WAITING_SUPPLIER_TTN` | Розміщено, очікує ТТН постачальника |
-| `SETTING_MARKETPLACE_TTN` | ТТН отримано, встановлюється на маркетплейс |
 | `PLACED` | Успішно розміщено |
 | `OUT_OF_STOCK` | Немає товару у постачальника |
 | `PRICE_CHANGED` | Змінилась ціна у постачальника |
 | `AUTH_FAILED` | Помилка авторизації у постачальника |
 | `SITE_CHANGED` | Змінився сайт постачальника |
 | `TTN_TIMEOUT` | Не отримано ТТН від постачальника |
-| `MARKETPLACE_FAILED` | Помилка встановлення ТТН на маркетплейс |
 | `FAILED` | Помилка розміщення |
 | `REFUSED` | Відмова покупця |
 | `CANCELED` | Скасовано |

@@ -28,7 +28,6 @@ export const listOrdersQuerySchema = z.object({
     .pipe(z.array(z.enum([...TASK_STATUSES, 'WAITING_TOP_UP', 'REFUSED'])))
     .optional(),
   autoOrder: z.stringbool().optional(),
-  setupTransportNumber: z.stringbool().optional(),
   supplierId: z.coerce.number().int().positive().optional(),
   supplierStatusIds: filterIds,
   deliveryMethodIds: filterIds,
@@ -128,16 +127,6 @@ export const ttnSchema = z.object({
   carrier: z.enum(['novaposhta', 'ukrposhta', 'meest', 'rozetka_delivery']).optional()
 });
 
-export const marketplaceResultSchema = z
-  .object({
-    success: z.boolean(),
-    claimToken: claimTokenField,
-    error: z.string().max(5000).optional(),
-    screenshotUrl: httpUrl.optional(),
-    screenshotKey: z.string().min(1).optional()
-  })
-  .refine(v => v.success || v.error, { message: 'При success=false укажите error', path: ['error'] });
-
 export const updateOrderSchema = z.object({
   // Число - назначить поставщика вручную (синхронизация его больше не меняет); null - отвязать
   supplierId: z.int().positive().nullable().optional(),
@@ -188,7 +177,6 @@ export type ClaimDto = z.infer<typeof claimSchema>;
 export type PlacementResultDto = z.infer<typeof placementResultSchema>;
 export type TtnDto = z.infer<typeof ttnSchema>;
 export type UnavailableDto = z.infer<typeof unavailableSchema>;
-export type MarketplaceResultDto = z.infer<typeof marketplaceResultSchema>;
 export type UpdateOrderDto = z.infer<typeof updateOrderSchema>;
 
 /** Решение по заданию с товаром на нашем складе */

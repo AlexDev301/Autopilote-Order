@@ -69,7 +69,6 @@ export type NormalizedOrder = {
   /** Причина отказа в CRM (если заполнена) */
   rejectionReasonId: number | null;
   autoOrder: boolean;
-  setupTransportNumber: boolean;
   /** Поле supplierTTN: в заявке выбрано «ТТН создаёт поставщик». Только для справки, на вариант задания не влияет */
   supplierTtn: boolean;
   /** Значение поля «ID Автозамовлення» в CRM (наш ID задания, если уже записан) */
@@ -187,7 +186,6 @@ export function mapOrder(o: SdOrder): NormalizedOrder {
     crmStatusId: o.statusId ?? null,
     rejectionReasonId: o.rejectionReasonId ? o.rejectionReasonId : null,
     autoOrder: isTruthy(raw[env.SALESDRIVE_FIELD_AUTO_ORDER]),
-    setupTransportNumber: isTruthy(raw[env.SALESDRIVE_FIELD_SETUP_TTN]),
     supplierTtn: isTruthy(raw[env.SALESDRIVE_FIELD_SUPPLIER_TTN]),
     taskIdInCrm: raw[env.SALESDRIVE_FIELD_TASK_ID] == null || raw[env.SALESDRIVE_FIELD_TASK_ID] === ''
       ? null

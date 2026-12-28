@@ -23,7 +23,6 @@ import {
   IconClockHour4,
   IconLayoutDashboard,
   IconLoader,
-  IconTruckDelivery,
   IconX
 } from '@tabler/icons-react';
 import { useQuery } from '@tanstack/react-query';
@@ -40,7 +39,6 @@ const STAT_CARDS: { status: TaskStatus; icon: typeof IconLoader }[] = [
   { status: 'NEW', icon: IconCircleDashed },
   { status: 'PROCESSING', icon: IconLoader },
   { status: 'WAITING_TTN', icon: IconClockHour4 },
-  { status: 'TTN_RECEIVED', icon: IconTruckDelivery },
   { status: 'COMPLETED', icon: IconCircleCheck },
   { status: 'FAILED', icon: IconX }
 ];
@@ -98,7 +96,7 @@ function OrderStats() {
 
   if (stats.isError) return <QueryError error={stats.error} onRetry={() => void stats.refetch()} />;
   return (
-    <SimpleGrid cols={{ base: 2, sm: 3, xl: 6 }} spacing="md">
+    <SimpleGrid cols={{ base: 2, sm: 3, xl: 5 }} spacing="md">
       {STAT_CARDS.map(({ status, icon }) =>
         stats.isPending ? (
           <Skeleton key={status} h={96} radius="lg" />

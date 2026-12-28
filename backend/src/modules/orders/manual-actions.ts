@@ -51,7 +51,7 @@ export async function manualChange(
     const now = new Date();
     if (change.action === 'TASK') {
       const next = change.taskStatus;
-      if (['PROCESSING', 'TTN_RECEIVED'].includes(order.taskStatus)) throw HttpError.conflict('Задание у исполнителя');
+      if (order.taskStatus === 'PROCESSING') throw HttpError.conflict('Задание у исполнителя');
       if (order.refusedAt && next !== 'CANCELED' && ['NEW', 'AWAITING_DECISION'].includes(order.taskStatus))
         throw HttpError.conflict('По заданию уже зафиксирован отказ');
       if (next === order.taskStatus) throw HttpError.conflict('Статус уже установлен');

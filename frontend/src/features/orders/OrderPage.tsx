@@ -76,7 +76,7 @@ const OWN_STOCK_FROM = new Set<Order['taskStatus']>(['NEW', 'FAILED', 'CANCELED'
 /** Пока BAS работает с заданием, поставщика и ТТН менять нельзя */
 /** Для этих статусов причину показывает блок решения по складу */
 const DECISION = new Set<Order['taskStatus']>(['AWAITING_DECISION', 'OWN_STOCK']);
-const LOCKED = new Set<Order['taskStatus']>(['PROCESSING', 'TTN_RECEIVED']);
+const LOCKED = new Set<Order['taskStatus']>(['PROCESSING']);
 
 function crmColumnStatus(order: Order) {
   const name = order.crmStatusName?.trim() || (order.crmStatusId ? `ID ${order.crmStatusId}` : '');
@@ -597,7 +597,6 @@ function OrderView({ order }: { order: Order }) {
                   { label: 'Последняя ручная правка задания', hidden: !order.manualTaskChange,
                     value: order.manualTaskChange ? `${TASK_STATUS[order.manualTaskChange.from].label} → ${TASK_STATUS[order.manualTaskChange.to].label}, пользователь #${order.manualTaskChange.userId}, ${formatDateTime(order.manualTaskChange.at)}` : '-' },
                   { label: 'Автозаказ', value: order.autoOrder ? 'включён' : 'выключен' },
-                  { label: 'Авто ТТН', value: order.setupTransportNumber ? 'Передать ТТН на маркетплейс по шаблону' : 'нет' },
                   {
                     label: 'Отказ покупателя',
                     value: order.refusalStage

@@ -55,8 +55,6 @@ const envSchema = z.object({
   // Поля заявки в SalesDrive
   // «Автозамовлення» - передать заявку в сервис
   SALESDRIVE_FIELD_AUTO_ORDER: z.string().default('avtozamovlenna_2'),
-  // «Авто ТТН» - ставить ТТН на маркетплейс
-  SALESDRIVE_FIELD_SETUP_TTN: z.string().default('avtoTTN'),
   // «ТТН постачальника» - читается и хранится в задании (crmSupplierTtn) только для справки.
   // На выбор варианта не влияет: у поставщиков BOTH вариант выбирается по наличию ТТН в заявке.
   // TODO(review): поле можно убрать, если оно больше не нужно в CRM

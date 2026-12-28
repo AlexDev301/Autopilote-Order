@@ -1,3 +1,4 @@
+import { marketsRouter } from '@/modules/marketplaces/routes';
 import { checksRouter } from '@/modules/orders/checks.routes';
 import { serviceOrdersRouter } from '@/modules/service-orders/service-orders.routes';
 import { aiRouter } from '@/modules/ai/ai.routes';
@@ -56,6 +57,7 @@ router.use('/analytics', analyticsRouter);
 router.use('/orders/:id', orderPlanRouter);
 router.use('/checks', checksRouter);
 router.use('/orders', ordersRouter);
+router.use('/marketplaces', marketsRouter);
 router.use('/tickets', ticketsRouter);
 router.use('/crm', crmRouter);
 router.use('/service-orders', serviceOrdersRouter);

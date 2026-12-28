@@ -81,7 +81,7 @@ crmRouter.patch(
 
 /**
  * Проверка подключения: берёт 1 последнюю заявку как есть.
- * Удобно, чтобы посмотреть реальные имена полей (autoOrder / setupTransportNumber).
+ * Удобно, чтобы посмотреть реальные имена полей (autoOrder).
  * Тратит 1 запрос из лимита SalesDrive.
  */
 crmRouter.get('/sync/test', authenticate({ allow: ['user'], roles: ['ADMIN'] }), async (_req, res) => {
@@ -93,7 +93,6 @@ crmRouter.get('/sync/test', authenticate({ allow: ['user'], roles: ['ADMIN'] }),
     pagination: data.pagination,
     expectedFields: {
       [env.SALESDRIVE_FIELD_AUTO_ORDER]: sample ? sample[env.SALESDRIVE_FIELD_AUTO_ORDER] ?? '(нет поля)' : null,
-      [env.SALESDRIVE_FIELD_SETUP_TTN]: sample ? sample[env.SALESDRIVE_FIELD_SETUP_TTN] ?? '(нет поля)' : null,
       [env.SALESDRIVE_FIELD_SUPPLIER_TTN]: sample ? sample[env.SALESDRIVE_FIELD_SUPPLIER_TTN] ?? '(нет поля)' : null,
       [env.SALESDRIVE_FIELD_TASK_ID]: sample ? sample[env.SALESDRIVE_FIELD_TASK_ID] ?? '(нет поля)' : null
     },

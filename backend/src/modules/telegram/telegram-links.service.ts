@@ -66,7 +66,7 @@ export async function touch(linkId: number) {
 }
 
 function present(l: Awaited<ReturnType<typeof prisma.telegramLink.findFirstOrThrow>> & { user?: { username: string } }) {
-  return { ...l, telegramUserId: l.telegramUserId.toString(), chatId: l.chatId.toString() };
+  return { ...l, mutedKinds: l.mutedKinds.filter(k => Object.hasOwn(notificationKinds, k)), telegramUserId: l.telegramUserId.toString(), chatId: l.chatId.toString() };
 }
 
 export async function list() {

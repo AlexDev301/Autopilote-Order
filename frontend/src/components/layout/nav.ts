@@ -1,6 +1,7 @@
 import {
   IconAdjustmentsHorizontal,
   IconApi,
+  IconWallet,
   IconServer,
   IconBook,
   IconBuildingStore,
@@ -41,6 +42,7 @@ export const NAV_SECTIONS: { title: string; links: NavItem[] }[] = [
     title: 'Настройка',
     links: [
       { to: '/suppliers', label: 'Поставщики', icon: IconBuildingStore },
+      { to: '/marketplaces', label: 'Маркетплейсы', icon: IconWallet, roles: ['ADMIN'] },
       { to: '/crm', label: 'SalesDrive CRM', icon: IconPlugConnected },
       { to: '/blackbox', label: 'BlackBox', icon: IconUserSearch },
       { to: '/settings', label: 'Настройки', icon: IconAdjustmentsHorizontal },

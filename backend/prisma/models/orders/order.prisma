@@ -127,7 +127,8 @@ model Order {
   // --- Данные из CRM ---
   crmStatusId          Int?      @map("crm_status_id")
   autoOrder            Boolean   @default(false) @map("auto_order")
-  setupTransportNumber Boolean   @default(false) @map("setup_transport_number")
+  // Legacy column retained for existing installations. No longer read or written.
+  legacyTransportFlag Boolean @default(false) @map("setup_transport_number") @ignore
   // ПДн - зашифрованы (AES-256-GCM)
   recipientName        String?   @map("recipient_name")
   recipientPhone       String?   @map("recipient_phone")
@@ -265,7 +266,7 @@ enum FailReason {
   AUTH_FAILED        // не удалось войти в кабинет поставщика
   SITE_CHANGED       // изменился сайт поставщика (селектор не найден)
   TTN_TIMEOUT        // поставщик не дал ТТН за отведённое время
-  MARKETPLACE_FAILED // не удалось поставить ТТН на маркетплейс
+  MARKETPLACE_FAILED // историческая ошибка после оформления
   NO_RESPONSE        // BAS взял задание и не ответил
   CART_MISMATCH      // корзина у поставщика не совпала с заказом - BAS не оформил
   ABORTED            // исполнитель прервал задание вручную (оператор остановил) - без автоповтора
@@ -280,7 +281,7 @@ enum TaskStatus {
   NEW          // получено из CRM, ждёт BAS
   PROCESSING   // BAS взял в работу
   WAITING_TTN  // размещено у поставщика, ждём ТТН
-  TTN_RECEIVED // ТТН получена (и, если нужно, ждёт установки на маркетплейс)
+  TTN_RECEIVED // только для совместимости со старыми записями
   COMPLETED    // всё сделано
   FAILED       // ошибка (см. errorMessage + тикет)
   CANCELED     // снято (autoOrder выключили в CRM и т.п.)

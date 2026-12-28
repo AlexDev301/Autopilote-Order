@@ -11,7 +11,6 @@ import type {
   ClaimDto,
   DecisionDto,
   ListOrdersQuery,
-  MarketplaceResultDto,
   PlacementResultDto,
   TtnDto,
   UnavailableDto,
@@ -82,10 +81,6 @@ export const placementResult: RequestHandler = async (req, res) => {
 
 export const setTtn: RequestHandler = async (req, res) => {
   res.json(await ordersService.setTtn(id(req), withToken<TtnDto>(req), req.auth));
-};
-
-export const marketplaceResult: RequestHandler = async (req, res) => {
-  res.json(await ordersService.reportMarketplace(id(req), withToken<MarketplaceResultDto>(req), req.auth));
 };
 
 export const update: RequestHandler = async (req, res) => {

@@ -56,7 +56,6 @@ export async function getStatus() {
     pollerEnabledByEnv: env.CRM_POLLER_ENABLED,
     fields: {
       autoOrder: env.SALESDRIVE_FIELD_AUTO_ORDER,
-      setupTransportNumber: env.SALESDRIVE_FIELD_SETUP_TTN,
       supplierTtn: env.SALESDRIVE_FIELD_SUPPLIER_TTN,
       taskId: env.SALESDRIVE_FIELD_TASK_ID,
       supplierComment: env.SALESDRIVE_FIELD_SUPPLIER_COMMENT ?? null
@@ -296,7 +295,6 @@ export async function upsertOrder(
       crmStatusId: o.crmStatusId,
       ...(shipped && { shipmentConfirmedAt: new Date() }),
       autoOrder: o.autoOrder,
-      setupTransportNumber: o.setupTransportNumber,
       // ПДн - шифруем (AES-256-GCM), телефон дополнительно - слепой индекс для поиска
       recipientName: encryptOpt(o.recipientName),
       recipientPhone: encryptOpt(o.recipientPhone),

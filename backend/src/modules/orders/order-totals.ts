@@ -41,7 +41,6 @@ async function filter(q: ListOrdersQuery) {
   if (q.paymentMethodIds?.length) clauses.push(Prisma.sql`orders.payment_method_id IN (${Prisma.join(q.paymentMethodIds)})`);
   if (q.deliveryMethodIds?.length) clauses.push(Prisma.sql`orders.delivery_company_id IN (${Prisma.join(q.deliveryMethodIds)})`);
   if (q.autoOrder !== undefined) clauses.push(Prisma.sql`orders.auto_order = ${q.autoOrder}`);
-  if (q.setupTransportNumber !== undefined) clauses.push(Prisma.sql`orders.setup_transport_number = ${q.setupTransportNumber}`);
   if (q.createdFrom) clauses.push(Prisma.sql`orders.created_at >= (${q.createdFrom}::timestamptz AT TIME ZONE 'UTC')`);
   if (q.createdTo) clauses.push(Prisma.sql`orders.created_at <= (${q.createdTo}::timestamptz AT TIME ZONE 'UTC')`);
   if (q.search) {

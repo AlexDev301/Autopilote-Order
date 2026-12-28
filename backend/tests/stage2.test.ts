@@ -205,31 +205,38 @@ describe.skipIf(!HAS_TEST_DB)('Этап 2', () => {
     });
   });
 
-  describe('Задача 9: зависшие в TTN_RECEIVED', () => {
-    it('placement → TTN_RECEIVED с lockedAt; после таймаута - тикет, статус прежний', async () => {
+  describe('Завершение оформления с ТТН', () => {
+    it('своя ТТН завершает задачу даже при старой отметке в базе', async () => {
       const s = await supplier();
-      await readyOrder(s.id, { ttnMode: 'OWN_TTN', deliveryNumber: '20450000000002', setupTransportNumber: true });
+      const o = await readyOrder(s.id, { ttnMode: 'OWN_TTN', deliveryNumber: '20450000000002' });
+      await prisma.$executeRaw`UPDATE orders SET setup_transport_number = true WHERE id = ${o.id}`;
       const c = await orders.claimNext({}, bas);
-      const r = await orders.reportPlacement(c!.id, { success: true, supplierOrderId: 'S-2', claimToken: c!.claimToken, retryable: false }, bas);
-      expect(r.taskStatus).toBe('TTN_RECEIVED');
-      expect(r.lockedAt).not.toBeNull();
-
-      expect(await orders.alarmStaleMarketplace()).toBe(0);
-      await prisma.order.update({ where: { id: c!.id }, data: { lockedAt: new Date(Date.now() - 16 * 60_000) } });
-      expect(await orders.alarmStaleMarketplace()).toBe(1);
-      await orders.alarmStaleMarketplace();
-      expect(await prisma.ticket.count({ where: { dedupeKey: `order:${c!.id}:marketplace-stale`, severity: 'HIGH' } })).toBe(1);
-      expect((await prisma.order.findUniqueOrThrow({ where: { id: c!.id } })).taskStatus).toBe('TTN_RECEIVED');
+      expect(c).not.toHaveProperty('setupTransportNumber');
+      expect(c).not.toHaveProperty('legacyTransportFlag');
+      const dto = { success: true as const, supplierOrderId: 'S-2', claimToken: c!.claimToken, retryable: false };
+      const r = await orders.reportPlacement(c!.id, dto, bas);
+      expect(r).toMatchObject({ taskStatus: 'COMPLETED', lockedAt: null, lockedBy: null, deliveryNumber: '20450000000002' });
+      expect((await orders.reportPlacement(c!.id, dto, bas)).taskStatus).toBe('COMPLETED');
+      await expectStatus(orders.heartbeat(c!.id, c!.claimToken), 409);
+      expect(await prisma.ticket.count()).toBe(0);
     });
 
-    it('setTtn → TTN_RECEIVED тоже ставит lockedAt', async () => {
+    it('ТТН поставщика ожидается, записывается в очередь CRM ровно один раз и освобождает токен', async () => {
       const s = await supplier();
-      await readyOrder(s.id, { setupTransportNumber: true });
+      const o = await readyOrder(s.id);
+      await prisma.$executeRaw`UPDATE orders SET setup_transport_number = true WHERE id = ${o.id}`;
       const c = await orders.claimNext({}, bas);
-      await orders.reportPlacement(c!.id, { success: true, supplierOrderId: 'S-3', claimToken: c!.claimToken, retryable: false }, bas);
-      const r = await orders.setTtn(c!.id, { deliveryNumber: '20450000000003', claimToken: c!.claimToken }, bas);
-      expect(r.taskStatus).toBe('TTN_RECEIVED');
-      expect(r.lockedAt).not.toBeNull();
+      const r = await orders.reportPlacement(c!.id, { success: true, supplierOrderId: 'S-3', claimToken: c!.claimToken, retryable: false }, bas);
+      expect(r.taskStatus).toBe('WAITING_TTN');
+      expect(await orders.heartbeat(c!.id, c!.claimToken)).toMatchObject({ taskStatus: 'WAITING_TTN' });
+      const dto = { deliveryNumber: '20450000000003', claimToken: c!.claimToken };
+      for (let i = 0; i < 2; i++) {
+        expect(await orders.setTtn(c!.id, dto, bas)).toMatchObject({ taskStatus: 'COMPLETED', lockedAt: null, lockedBy: null });
+      }
+      const writes = await prisma.crmOutbox.findMany({ where: { orderId: c!.id, kind: 'TTN' } });
+      expect(writes).toHaveLength(1);
+      expect(JSON.stringify(writes[0].data)).toContain(dto.deliveryNumber);
+      await expectStatus(orders.heartbeat(c!.id, c!.claimToken), 409);
     });
   });
 

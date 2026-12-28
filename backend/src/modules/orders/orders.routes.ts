@@ -15,7 +15,6 @@ import {
   crmIdParamsSchema,
   getOrderQuerySchema,
   listOrdersQuerySchema,
-  marketplaceResultSchema,
   placementResultSchema,
   heartbeatSchema,
   retrySchema,
@@ -79,7 +78,6 @@ ordersRouter.post(
   validate({ params: itemIdParamsSchema }),
   c.uploadTtnFile
 );
-ordersRouter.post('/:id/marketplace', work, validate({ params: itemIdParamsSchema, body: marketplaceResultSchema }), c.marketplaceResult);
 
 // Управление из панели
 ordersRouter.post('/:id/manual', panel, validate({params:itemIdParamsSchema,body:manualAction}), async (req,res) => {

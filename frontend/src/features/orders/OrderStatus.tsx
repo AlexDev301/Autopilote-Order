@@ -138,7 +138,7 @@ export function ManualMenu({ order }: { order: Order }) {
           leftSection={<IconEdit size={16} />}
           disabled={
             busy(order) ||
-            ['PROCESSING', 'TTN_RECEIVED'].includes(order.taskStatus) ||
+            order.taskStatus === 'PROCESSING' ||
             (!!order.supplierCanceledAt && order.taskStatus === 'CANCELED')
           }
           onClick={() => open('TASK')}

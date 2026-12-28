@@ -596,7 +596,6 @@ export function createBot(token: string, config?: BotConfig<BotContext>) {
       [
         `✅ Подключение работает. Заявка #${esc(sample.id)}:`,
         check('Автозамовлення', env.SALESDRIVE_FIELD_AUTO_ORDER, env.SALESDRIVE_FIELD_AUTO_ORDER in sample),
-        check('Авто ТТН', env.SALESDRIVE_FIELD_SETUP_TTN, env.SALESDRIVE_FIELD_SETUP_TTN in sample),
         check('ID Автозамовлення', env.SALESDRIVE_FIELD_TASK_ID, env.SALESDRIVE_FIELD_TASK_ID in sample),
         env.SALESDRIVE_FIELD_TASK_STATUS ? check('Статус автозамовлення', env.SALESDRIVE_FIELD_TASK_STATUS, env.SALESDRIVE_FIELD_TASK_STATUS in sample) : '',
         `Статус заявки (statusId): ${esc(sample.statusId ?? '-')}`

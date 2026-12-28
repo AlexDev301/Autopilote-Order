@@ -109,7 +109,7 @@ export async function getById(id: number) {
 }
 
 /** Статусы задания, в которых BAS может скачать его файл ТТН */
-const BAS_FILE_STATUSES = ['PROCESSING', 'WAITING_TTN', 'TTN_RECEIVED'] as const;
+const BAS_FILE_STATUSES = ['PROCESSING', 'WAITING_TTN'] as const;
 
 /**
  * Файл с учётом того, кто спрашивает. Пользователь панели - любой файл.

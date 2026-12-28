@@ -6,6 +6,8 @@ export const notificationKinds = {
   placement: 'Ошибка оформления заказа',
   marketLow: 'Низкий баланс маркетплейса',
   marketNegative: 'Минус на балансе маркетплейса',
+  marketBonusLow: 'Мало бонусов маркетплейса',
+  marketBonusEmpty: 'Закончились бонусы маркетплейса',
   marketError: 'Ошибка проверки маркетплейса',
   lowBalance: 'Низкий баланс',
   funds: 'Не хватает денег на заказ',
@@ -32,6 +34,8 @@ export function notificationKind(t: Pick<AppEvents['ticket.created'][0], 'dedupe
   if (t.productIssue === 'PRICE_CHANGED') return 'price';
   const key = t.dedupeKey ?? '';
   if (key.startsWith('market-balance:')) {
+    if (key.endsWith(':bonus:EMPTY')) return 'marketBonusEmpty';
+    if (key.endsWith(':bonus:LOW')) return 'marketBonusLow';
     if (key.endsWith(':error')) return 'marketError';
     return key.endsWith(':NEGATIVE') ? 'marketNegative' : 'marketLow';
   }

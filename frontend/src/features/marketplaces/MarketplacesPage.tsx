@@ -54,7 +54,14 @@ type Account = {
   templateVersion: number;
   threshold: string | null;
   intervalMin: number;
-  history: { value: number | null; error: string | null; at: string }[];
+  bonusEnabled: boolean;
+  bonusNotifyEmpty: boolean;
+  bonusGate: 'LOW' | 'EMPTY' | 'ALWAYS';
+  bonusThreshold: string | null;
+  bonusBalance: string | null;
+  bonusAt: string | null;
+  needsBonusStep: boolean;
+  history: { value: number | null; bonus?: number | null; error: string | null; at: string }[];
   balance: string | null;
   balanceAt: string | null;
   checkedAt: string | null;
@@ -69,6 +76,13 @@ const money = (v: string | number | null) =>
   v === null
     ? 'Нет данных'
     : Number(v).toLocaleString('uk-UA', { minimumFractionDigits: 2, maximumFractionDigits: 2 }) + ' грн';
+const points = (v: string | number | null | undefined) =>
+  v == null ? 'Нет данных' : Number(v).toLocaleString('uk-UA', { maximumFractionDigits: 2 }) + ' бал.';
+const gates = [
+  { value: 'LOW', label: 'Когда бонусы на пороге или ниже' },
+  { value: 'EMPTY', label: 'Только когда бонусы закончились' },
+  { value: 'ALWAYS', label: 'Всегда, независимо от бонусов' }
+];
 const siteLabel = (choices: Choice[], key: string | null) =>
   key ? (choices.find(o => o.value === key)?.label ?? 'Сайт удалён из CRM') : 'Без привязки к CRM';
 
@@ -101,6 +115,10 @@ function Editor({
       login: '',
       password: '',
       enabled: item?.enabled ?? true,
+      bonusEnabled: item?.bonusEnabled ?? false,
+      bonusNotifyEmpty: item?.bonusNotifyEmpty ?? true,
+      bonusThreshold: item?.bonusThreshold == null ? '' : Number(item.bonusThreshold),
+      bonusGate: item?.bonusGate ?? 'LOW',
       threshold: item?.threshold == null ? '' : Number(item.threshold),
       intervalMin: item?.intervalMin ?? 60
     }
@@ -115,6 +133,7 @@ function Editor({
         groupId: v.groupId ? Number(v.groupId) : null,
         previousGroupId: item?.groupId,
         runnerId: Number(v.runnerId),
+        bonusThreshold: v.bonusThreshold === '' ? null : Number(v.bonusThreshold),
         threshold: v.threshold === '' ? null : Number(v.threshold),
         revision: item?.revision,
         ...((login || password) && { login, password })
@@ -229,9 +248,44 @@ function Editor({
             />
           </SimpleGrid>
           <Text size="sm" c="dimmed">
-            Бот предупредит, когда сумма опустится до порога или ниже. При переходе в минус придёт отдельное сообщение.
-            Настройте Telegram в разделе «Мой кабинет».
+            Бот предупредит, если остаток от нуля до указанного порога. Уведомления Telegram настраиваются в разделе
+            «Мой кабинет».
           </Text>
+          <Switch
+            label="Учитывать бонусы"
+            description="Показывать баллы отдельно и учитывать их при минусе на счёте"
+            {...form.getInputProps('bonusEnabled', { type: 'checkbox' })}
+          />
+          {form.values.bonusEnabled && (
+            <Card withBorder>
+              <Stack gap="sm">
+                <NumberInput
+                  label="Порог бонусов, баллы"
+                  placeholder="Только при нуле"
+                  description="При достижении порога или ниже бот сообщит, что баллов мало. Пустое поле означает 0."
+                  min={0}
+                  max={999999999999.99}
+                  decimalScale={2}
+                  decimalSeparator=","
+                  {...form.getInputProps('bonusThreshold')}
+                />
+                <Select
+                  label="Когда сообщать о минусе на основном балансе"
+                  allowDeselect={false}
+                  data={gates}
+                  {...form.getInputProps('bonusGate')}
+                />
+                <Switch
+                  label="Отдельно сообщать, когда баллов не осталось"
+                  {...form.getInputProps('bonusNotifyEmpty', { type: 'checkbox' })}
+                />
+                <Text size="xs" c="dimmed">
+                  В шаблоне нужен второй шаг READ с ключом bonusBalance. В редакторе его можно добавить кнопкой
+                  «Добавить шаг бонусов».
+                </Text>
+              </Stack>
+            </Card>
+          )}
           <Divider label="Доступ к маркетплейсу" labelPosition="left" />
           {item && (
             <Text c="dimmed" size="sm">
@@ -310,6 +364,7 @@ export default function MarketplacesPage() {
       setBusy(null);
     }
   }
+  const showBonus = history?.bonusEnabled || history?.history.some(h => h.bonus !== undefined);
   return (
     <>
       <PageHeader
@@ -368,7 +423,11 @@ export default function MarketplacesPage() {
             const group = data.groups.find(g => g.id === a.groupId);
             const runner = data.runners.find(r => r.value === String(a.runnerId));
             const due = Date.parse(a.nextAt) <= query.dataUpdatedAt;
-            const color = a.level === 'NEGATIVE' ? 'red' : a.level === 'LOW' ? 'orange' : undefined;
+            const negative = a.balance != null && Number(a.balance) < 0;
+            const color = negative ? 'red' : a.level === 'LOW' ? 'orange' : undefined;
+            const empty = a.bonusBalance != null && Number(a.bonusBalance) === 0;
+            const low = a.bonusBalance != null && Number(a.bonusBalance) <= Number(a.bonusThreshold);
+            const bonusColor = empty ? 'red' : low ? 'orange' : undefined;
             return (
               <Card key={a.id} withBorder>
                 <Stack gap="sm">
@@ -415,7 +474,7 @@ export default function MarketplacesPage() {
                     </Text>
                     {color && (
                       <Badge variant="light" color={color}>
-                        {a.level === 'NEGATIVE' ? 'Минус' : 'Низкий баланс'}
+                        {negative ? 'Минус' : 'Низкий баланс'}
                       </Badge>
                     )}
                   </Group>
@@ -424,14 +483,56 @@ export default function MarketplacesPage() {
                       Баланс на {formatDateTime(a.balanceAt)}
                     </Text>
                   )}
+                  {a.bonusEnabled && (
+                    <Stack gap={3}>
+                      <Group gap="xs" align="baseline">
+                        <Text size="sm" c="dimmed">
+                          Бонусы
+                        </Text>
+                        <Text size="lg" fw={700} c={bonusColor}>
+                          {points(a.bonusBalance)}
+                        </Text>
+                        {bonusColor && (
+                          <Badge variant="light" color={bonusColor}>
+                            {empty ? 'Закончились' : 'Мало баллов'}
+                          </Badge>
+                        )}
+                      </Group>
+                      {a.bonusAt && (
+                        <Text size="xs" c="dimmed">
+                          Бонусы на {formatDateTime(a.bonusAt)}
+                        </Text>
+                      )}
+                      {a.needsBonusStep && (
+                        <Text size="sm" c="orange">
+                          Добавьте в шаблон шаг READ с ключом bonusBalance.
+                        </Text>
+                      )}
+                      <Text size="sm">
+                        Порог бонусов {points(a.bonusThreshold ?? 0)} ·{' '}
+                        {a.bonusNotifyEmpty ? 'Оповещение при нуле включено' : 'Без отдельного оповещения при нуле'}
+                      </Text>
+                      <Text size="sm" c="dimmed">
+                        {a.bonusGate === 'LOW'
+                          ? 'Сообщать о минусе при остатке до ' + points(a.bonusThreshold ?? 0) + ' включительно'
+                          : a.bonusGate === 'EMPTY'
+                            ? 'Сообщать о минусе при нуле баллов'
+                            : 'Сообщать о минусе независимо от баллов'}
+                      </Text>
+                    </Stack>
+                  )}
                   {a.error && (
                     <Alert color="red" title={'Ошибка проверки · ' + formatDateTime(a.checkedAt)}>
                       {a.error}
                     </Alert>
                   )}
                   <Text size="sm">
-                    {a.threshold == null ? 'Предупреждать только при минусе' : 'Порог ' + money(a.threshold)} · Интервал{' '}
-                    {a.intervalMin} мин
+                    {a.threshold == null
+                      ? a.bonusEnabled
+                        ? 'Основной баланс без порога'
+                        : 'Предупреждать только при минусе'
+                      : 'Порог ' + money(a.threshold)}{' '}
+                    · Интервал {a.intervalMin} мин
                   </Text>
                   {a.enabled && !!a.templateVersion && (
                     <Text size="sm" c="dimmed">
@@ -528,16 +629,23 @@ export default function MarketplacesPage() {
               <Table.Thead>
                 <Table.Tr>
                   <Table.Th>Последние 100 проверок</Table.Th>
-                  <Table.Th>Результат</Table.Th>
+                  <Table.Th>Баланс</Table.Th>
+                  {showBonus && <Table.Th>Бонусы</Table.Th>}
                 </Table.Tr>
               </Table.Thead>
               <Table.Tbody>
                 {history.history.map(h => (
                   <Table.Tr key={h.at}>
                     <Table.Td>{formatDateTime(h.at)}</Table.Td>
-                    <Table.Td c={h.error || Number(h.value) < 0 ? 'red' : undefined}>
-                      {h.error ?? money(h.value)}
+                    <Table.Td c={Number(h.value) < 0 ? 'red' : undefined}>
+                      {money(h.value)}
+                      {h.error && (
+                        <Text size="xs" c="red">
+                          {h.error}
+                        </Text>
+                      )}
                     </Table.Td>
+                    {showBonus && <Table.Td>{h.bonus === undefined ? '-' : points(h.bonus)}</Table.Td>}
                   </Table.Tr>
                 ))}
               </Table.Tbody>

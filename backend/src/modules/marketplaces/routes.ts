@@ -119,6 +119,7 @@ marketsRouter.post("/claim", runner, async (req, res) => {
   const job = await accounts.claim(
     (req.auth as ApiKeyAuth).apiKeyId,
     req.body?.supportsTemplates === true,
+    req.body?.supportsBonus === true,
   );
   if (!job) {
     res.status(204).end();

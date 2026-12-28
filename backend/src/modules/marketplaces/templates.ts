@@ -97,6 +97,12 @@ export const scenario = z
           (s.fieldKey === "balance" || s.options?.var === "balance")
         )
           hasBalance = true;
+        if (
+          s.action === "READ" &&
+          [s.fieldKey, s.options?.var].includes("balance") &&
+          [s.fieldKey, s.options?.var].includes("bonusBalance")
+        )
+          problem(here, "Для денег и бонусов нужны два разных шага READ.");
         if (s.steps) check(s.steps, [...here, "steps"], login);
       });
     }
@@ -235,4 +241,12 @@ export function loadVersions(input: Prisma.JsonValue): Version[] {
       : [],
   });
   return [{ version: 1, at: null, dto }];
+}
+
+export function hasBonusRead(dto?: Scenario): boolean {
+  const includesBonus = (s: StepInput): boolean =>
+    (s.action === "READ" &&
+      (s.fieldKey === "bonusBalance" || s.options?.var === "bonusBalance")) ||
+    !!s.steps?.some(includesBonus);
+  return !!dto?.forms.some((f) => f.steps.some(includesBonus));
 }

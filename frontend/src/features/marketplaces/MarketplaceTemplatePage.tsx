@@ -59,7 +59,7 @@ const step = (
   waitAfterMs: 0,
   ...extra
 });
-const starter: SaveTemplateDto = {
+const basic: SaveTemplateDto = {
   name: 'Проверка баланса',
   forms: [
     {
@@ -101,8 +101,42 @@ const starter: SaveTemplateDto = {
     }
   ]
 };
+const bonusStep = step('Бонусные баллы', 'READ', '[data-testid="bonus-balance"]', {
+  fieldKey: 'bonusBalance',
+  required: false,
+  attempts: 2,
+  retryDelayMs: 1000
+});
+function addBonus(dto: SaveTemplateDto) {
+  const copy = structuredClone(dto);
+  let inserted = false;
+  function insert(steps: TemplateStep[]) {
+    for (const [index, s] of steps.entries()) {
+      if (s.action === 'READ' && (s.fieldKey === 'balance' || s.options?.var === 'balance')) {
+        steps.splice(index + 1, 0, bonusStep);
+        inserted = true;
+        return;
+      }
+      if (s.steps) insert(s.steps);
+      if (inserted) return;
+    }
+  }
+  for (const f of copy.forms) {
+    insert(f.steps);
+    if (inserted) break;
+  }
+  return inserted ? copy : null;
+}
+const bonusStarter = addBonus(basic)!;
 type Version = { version: number; at: string | null; dto: SaveTemplateDto };
-type Detail = { id: number; name: string; revision: number; enabled: boolean; versions: Version[] };
+type Detail = {
+  id: number;
+  name: string;
+  revision: number;
+  enabled: boolean;
+  bonusEnabled: boolean;
+  versions: Version[];
+};
 type Source = { groupId: number | null; id: number; name: string; templateVersion: number };
 const path = (id: number) => '/marketplaces/' + id + '/template';
 const key = (id: number) => ['marketplace-template', id];
@@ -160,6 +194,7 @@ export default function MarketplaceTemplatePage() {
 }
 function Workspace({ data }: { data: Detail }) {
   const { id, name, revision, versions, enabled } = data;
+  const starter = data.bonusEnabled ? bonusStarter : basic;
   const current = versions[0];
   const client = useQueryClient();
   const [tab, setTab] = useState<string | null>(current ? 'overview' : 'editor');
@@ -178,6 +213,18 @@ function Workspace({ data }: { data: Detail }) {
   const account = options.data?.items.find(a => a.id === id);
   const sources = options.data?.items.filter(a => a.id !== id && a.templateVersion) ?? [];
   const draftValue = parse(draft, current?.dto ?? starter);
+  const addBonusStep = () => {
+    try {
+      if (!draftValue) throw new Error();
+      const next = addBonus(draftValue);
+      if (!next) throw new Error();
+      setDraft(JSON.stringify(next, null, 2));
+      setSeq(n => n + 1);
+      notify.success('Шаг добавлен после чтения баланса. Замените пример селектора на свой.');
+    } catch {
+      notify.error('Проверьте JSON и наличие шага READ для balance.');
+    }
+  };
   const changed = !!current && !!draftValue && domains(current.dto) !== domains(draftValue);
   const edit = (dto: SaveTemplateDto) => {
     const apply = () => {
@@ -282,12 +329,19 @@ function Workspace({ data }: { data: Detail }) {
                 >
                   Для входа используйте <Code>credentials.login</Code> и <Code>credentials.password</Code>. Окна задайте
                   в <Code>popups</Code>. Для чтения одной суммы в гривнах нужен шаг <Code>READ</Code> с{' '}
-                  <Code>fieldKey: "balance"</Code>. Данные входа храните в настройках кабинета.
+                  <Code>fieldKey: "balance"</Code>. Для баллов добавьте второй <Code>READ</Code> с{' '}
+                  <Code>fieldKey: "bonusBalance"</Code>. Замените пример селектора на элемент с числом баллов. Учёт
+                  включается в настройках кабинета.
                 </Alert>
                 <Group>
                   <Button variant="default" onClick={() => edit(starter)}>
                     Загрузить пример
                   </Button>
+                  {!JSON.stringify(draftValue).includes('"bonusBalance"') && (
+                    <Button variant="light" onClick={addBonusStep}>
+                      Добавить шаг бонусов
+                    </Button>
+                  )}
                   {!!sources.length && (
                     <Select
                       w={320}

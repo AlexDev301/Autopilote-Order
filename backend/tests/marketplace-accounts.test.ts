@@ -177,6 +177,124 @@ describe.skipIf(!HAS_TEST_DB)("Независимая очередь марке�
       }).success,
     ).toBe(false);
   });
+  async function setupBonus(extra: Partial<typeof dto> = {}) {
+    const a = await m.save(null, {
+      ...dto,
+      bonusEnabled: true,
+      bonusThreshold: 100,
+      ...extra,
+    });
+    const { scenario } = await import("@/modules/marketplaces/templates");
+    const old = (await m.getScenario(a.id)).versions[0]!.dto;
+    await expect(
+      m.setScenario(a.id, { revision: a.revision, template: old }),
+    ).rejects.toThrow(/bonusBalance/);
+    old.forms[1]!.steps.push({
+      ...old.forms[1]!.steps[0]!,
+      fieldKey: "bonusBalance",
+      selector: "#points",
+    });
+    await m.setScenario(a.id, {
+      revision: a.revision,
+      template: scenario.parse(old),
+    });
+    expect(await m.claim(1, true)).toBeNull();
+  }
+  async function pair(value: string, bonus?: string) {
+    await m.requestCheck(1);
+    const job = await m.claim(1, true, true);
+    expect(job?.bonusEnabled).toBe(true);
+    return m.report(
+      1,
+      1,
+      m.resultSchema.parse({ token: job!.token, value, bonus }),
+    );
+  }
+  async function kinds() {
+    return (await prisma.ticket.findMany({ orderBy: { id: "asc" } })).map((t) =>
+      notificationKind(t),
+    );
+  }
+  it("gates an existing negative balance at the inclusive points threshold and rearms after replenishment", async () => {
+    await setupBonus();
+    await pair("-50", "150 балів");
+    expect(await kinds()).toEqual([]);
+    await pair("-50", "100");
+    await pair("-50", "99");
+    expect(await kinds()).toEqual(["marketNegative", "marketBonusLow"]);
+    await pair("-50", "0 баллов");
+    await pair("-50", "0");
+    expect(await kinds()).toEqual([
+      "marketNegative",
+      "marketBonusLow",
+      "marketBonusEmpty",
+    ]);
+    expect((await prisma.ticket.findFirstOrThrow()).massage).toContain(
+      "-50.00 грн",
+    );
+    await pair("-50", "120");
+    expect(
+      await prisma.ticket.count({ where: { status: { not: "CLOSE" } } }),
+    ).toBe(0);
+    await pair("-50", "99");
+    expect((await kinds()).slice(3)).toEqual([
+      "marketNegative",
+      "marketBonusLow",
+    ]);
+  });
+  it("never reads a missing or ambiguous point amount as zero or a cached allowance", async () => {
+    await setupBonus();
+    await pair("300", "125");
+    expect(await pair("-60")).toMatchObject({ read: true, bonusRead: false });
+    await pair("-61", "20 балів 80 балів");
+    const a = (await m.list()).items[0]!;
+    expect(a.bonusBalance?.toNumber()).toBe(125);
+    expect(a.balance?.toNumber()).toBe(-61);
+    expect(a.error).toContain("bonusBalance");
+    expect(Array.isArray(a.history) && a.history[0]).toMatchObject({
+      value: -61,
+      bonus: null,
+    });
+    expect(await kinds()).toEqual(["marketError"]);
+    await pair("-60", "0");
+    expect(await kinds()).toEqual([
+      "marketError",
+      "marketNegative",
+      "marketBonusEmpty",
+    ]);
+    expect((await m.list()).items[0]!.error).toBeNull();
+  });
+  it("separates main and bonus alerts and clears the bonus state when disabled", async () => {
+    await setupBonus({ bonusGate: "EMPTY", bonusNotifyEmpty: false });
+    await pair("200", "70");
+    await pair("-80", "30");
+    expect(await kinds()).toEqual(["marketBonusLow"]);
+    await pair("-80", "0");
+    expect(await kinds()).toEqual(["marketBonusLow", "marketNegative"]);
+    const old = (await m.list()).items[0]!;
+    const a = await m.save(1, {
+      ...dto,
+      bonusEnabled: false,
+      revision: old.revision,
+      login: undefined,
+      password: undefined,
+      template: undefined,
+    });
+    expect(a.history).toEqual(old.history);
+    expect(a.bonusBalance).toBeNull();
+    const job = await m.claim(1, true);
+    expect(job?.bonusEnabled).toBeUndefined();
+    await m.report(1, 1, { token: job!.token, value: "50", bonus: "0" });
+    expect(await kinds()).toEqual(["marketBonusLow", "marketNegative"]);
+    expect((await m.list()).items[0]!.bonusBalance).toBeNull();
+  });
+  it("supports independent minus and zero-only bonus alerts", async () => {
+    await setupBonus({ bonusGate: "ALWAYS", bonusThreshold: null });
+    await pair("-80", "500");
+    expect(await kinds()).toEqual(["marketNegative"]);
+    await pair("200", "0");
+    expect(await kinds()).toEqual(["marketNegative", "marketBonusEmpty"]);
+  });
   async function check(value: string) {
     await m.requestCheck(1);
     const job = await m.claim(1);
@@ -405,4 +523,12 @@ it("rejects incomplete, unsafe or order-specific scenarios", async () => {
       popups: [{ name: "window", selector: ".popup" }],
     }).success,
   ).toBe(false);
+});
+
+it("parses distinct point units and rejects blended values", () => {
+  for (const text of ["Немає", "-1", "1 бал 2 бали", "12,345", ""])
+    expect(m.points(text)).toBeNull();
+  expect(m.points("Бонуси: 1 250,50 балів")).toBe(1250.5);
+  expect(m.points("0 баллов")).toBe(0);
+  expect(m.points("103 бонуси")).toBe(103);
 });

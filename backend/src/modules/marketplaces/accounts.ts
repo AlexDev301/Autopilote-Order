@@ -2,6 +2,7 @@ import { selectGroup } from "./groups";
 import { randomUUID } from "node:crypto";
 import {
   templateSchema,
+  hasBonusRead,
   scenario,
   loadVersions,
   domains,
@@ -35,6 +36,16 @@ export const form = z
     runnerId: z.int().positive(),
     siteKey: z.string().min(1).max(512).nullable(),
     enabled: z.boolean(),
+    bonusEnabled: z.boolean().optional(),
+    bonusNotifyEmpty: z.boolean().optional(),
+    bonusGate: z.enum(["LOW", "EMPTY", "ALWAYS"]).optional(),
+    bonusThreshold: z
+      .number()
+      .min(0)
+      .max(999999999999.99)
+      .multipleOf(0.01)
+      .nullable()
+      .optional(),
     threshold: z
       .number()
       .min(0)
@@ -53,12 +64,20 @@ const errors = {
     "Не удалось войти. Проверьте доступ, поля входа и возможный запрос 2FA.",
   PAGE: "Не удалось открыть страницу баланса. Проверьте адрес и шаги шаблона.",
   VALUE: "Не удалось прочитать одну сумму. Проверьте селектор баланса.",
+  BONUS:
+    "Не удалось прочитать бонусы. Проверьте шаг READ с fieldKey bonusBalance и его селектор.",
   TIMEOUT: "Истекло время проверки. Проверьте доступность сайта и шаблон.",
   BROWSER: "Не удалось запустить браузер исполнителя.",
 };
 const ticketId = z.uuid();
 export const resultSchema = z.union([
-  z.object({ token: ticketId, value: z.string().min(1).max(160) }).strict(),
+  z
+    .object({
+      token: ticketId,
+      value: z.string().min(1).max(160),
+      bonus: z.string().max(160).optional(),
+    })
+    .strict(),
   z
     .object({
       token: ticketId,
@@ -100,6 +119,22 @@ export function amount(raw: string): number | null {
   return Number.isFinite(n) && Math.abs(n) < 1e12 ? n : null;
 }
 
+// Баллы имеют отдельные единицы. Суммы в гривнах и баллах не складываем.
+export function points(raw: string): number | null {
+  const unit =
+    /\s*(?:бал(?:л(?:а|ов|ы)?|и|ів|а)?|бонус(?:и|ы|ів|ов|а)?|points?|б\.)$/iu;
+  const value = amount(
+    raw
+      .trim()
+      .replace(
+        /^(?:бонусний баланс|бонусный баланс|баланс бонусів|баланс бонусов|бонуси|бонусы|баллы|бали|points|bonuses)\s*[:=]?\s*/iu,
+        "",
+      )
+      .replace(unit, ""),
+  );
+  return value !== null && value >= 0 ? value : null;
+}
+
 const siteKey = (field: string, s: Site) =>
   field + (s.id ? ":id:" + s.id : ":name:" + s.name);
 async function choices() {
@@ -136,12 +171,12 @@ function legacy(input: Prisma.JsonValue) {
 }
 function present(row: MarketplaceAccount) {
   const { credentials: _secret, leaseHash: _hash, template, ...data } = row;
-  const templateVersion = legacy(template)
-    ? 1
-    : (loadVersions(template)[0]?.version ?? 0);
+  const current = legacy(template) ? null : loadVersions(template)[0];
+  const templateVersion = current === null ? 1 : (current?.version ?? 0);
   return {
     ...data,
     templateVersion,
+    needsBonusStep: row.bonusEnabled && !hasBonusRead(current?.dto),
     checking: !!row.leaseUntil && row.leaseUntil > new Date(),
   };
 }
@@ -224,7 +259,17 @@ export async function save(id: number | null, dto: z.infer<typeof form>) {
       }),
     );
   const reset = !!login || hostChanged;
+  const tracking = data.bonusEnabled ?? prev.bonusEnabled;
+  const toggleBonus = tracking !== prev.bonusEnabled;
+  const policyChanged =
+    toggleBonus ||
+    (data.bonusGate !== undefined && data.bonusGate !== prev.bonusGate) ||
+    (data.bonusNotifyEmpty !== undefined &&
+      data.bonusNotifyEmpty !== prev.bonusNotifyEmpty) ||
+    (data.bonusThreshold !== undefined &&
+      data.bonusThreshold !== (prev.bonusThreshold?.toNumber() ?? null));
   const labelsOnly =
+    !policyChanged &&
     !reset &&
     !template &&
     prev.runnerId === data.runnerId &&
@@ -248,6 +293,16 @@ export async function save(id: number | null, dto: z.infer<typeof form>) {
             ...release,
             revision: { increment: 1 },
             nextAt: new Date(),
+            ...((reset || toggleBonus) && {
+              bonusBalance: null,
+              bonusAt: null,
+            }),
+            ...((reset || !data.enabled || toggleBonus) && {
+              bonusLevel: "OK",
+            }),
+            ...(!tracking &&
+              toggleBonus &&
+              prev.error === errors.BONUS && { error: null }),
             ...(reset && {
               balance: null,
               balanceAt: null,
@@ -260,6 +315,11 @@ export async function save(id: number | null, dto: z.infer<typeof form>) {
     });
     if (!updated.count) throw conflict();
     if (reset || !data.enabled) await close(tx, prev.id);
+    else if (toggleBonus) {
+      await close(tx, prev.id, "bonus:");
+      if (!tracking && prev.error === errors.BONUS)
+        await close(tx, prev.id, "error");
+    }
     return present(
       await tx.marketplaceAccount.findUniqueOrThrow({ where: { id: prev.id } }),
     );
@@ -301,11 +361,16 @@ export async function requestCheck(id: number) {
 }
 
 // Выдача атомарна даже при нескольких репликах runner с одним ключом.
-export async function claim(runnerId: number, supportsTemplates = false) {
+export async function claim(
+  runnerId: number,
+  supportsTemplates = false,
+  supportsBonus = false,
+) {
   const token = randomUUID();
   return prisma.$transaction(async (tx) => {
     const [row] = await tx.$queryRaw<{ id: number }[]>`
       SELECT id FROM marketplace_accounts WHERE runner_id=${runnerId} AND enabled
+        AND (NOT bonus_enabled OR ${supportsTemplates && supportsBonus})
         AND (template ->> 'loginUrl' IS NOT NULL OR
              (${supportsTemplates} AND template -> 'versions' -> 0 IS NOT NULL))
         AND next_at <= (now() AT TIME ZONE 'UTC')
@@ -327,6 +392,7 @@ export async function claim(runnerId: number, supportsTemplates = false) {
       id: account.id,
       token,
       revision: account.revision,
+      ...(account.bonusEnabled && { bonusEnabled: true }),
       // До сохранения в редакторе сохраняем точное поведение старых селекторов и задержек.
       ...(supportsTemplates && !legacy(account.template)
         ? { scenario: scenario.parse(loadVersions(account.template)[0]!.dto) }
@@ -342,13 +408,13 @@ export async function report(
   input: z.infer<typeof resultSchema>,
 ) {
   const value = "value" in input ? amount(input.value) : null;
-  const error =
+  const mainError =
     "error" in input
       ? errors[input.error]
       : value === null
         ? errors.VALUE
         : null;
-  const notification = await prisma.$transaction(async (tx) => {
+  const result = await prisma.$transaction(async (tx) => {
     const now = new Date();
     const lease = await tx.marketplaceAccount.updateMany({
       where: {
@@ -369,17 +435,41 @@ export async function report(
       include: { group: { select: selectGroup } },
     });
     const cabinet = row.group ? row.group.name + " · " + row.name : row.name;
+    const bonus =
+      row.bonusEnabled && "bonus" in input && input.bonus
+        ? points(input.bonus)
+        : null;
+    const error =
+      mainError ?? (row.bonusEnabled && bonus === null ? errors.BONUS : null);
     const threshold = row.threshold?.toNumber() ?? null;
-    const level =
-      value === null
-        ? row.level
-        : value < 0
-          ? "NEGATIVE"
-          : threshold !== null && value <= threshold
-            ? "LOW"
-            : "OK";
+    const bonusThreshold = row.bonusThreshold?.toNumber() ?? 0;
+    const bonusLow = bonus !== null && bonus <= bonusThreshold;
+    let bonusLevel = row.bonusLevel;
+    if (!row.bonusEnabled) bonusLevel = "OK";
+    else if (bonus !== null) {
+      if (bonus === 0 && row.bonusNotifyEmpty) bonusLevel = "EMPTY";
+      else bonusLevel = bonusLow && bonusThreshold > 0 ? "LOW" : "OK";
+    }
+
+    // Пересчитываем и при неизменном минусе. Прошлые баллы не заменяют пропущенное чтение.
+    let level = row.level;
+    if (value !== null) {
+      if (value >= 0)
+        level = threshold !== null && value <= threshold ? "LOW" : "OK";
+      else if (!row.bonusEnabled || row.bonusGate === "ALWAYS")
+        level = "NEGATIVE";
+      else if (bonus !== null) {
+        const warn = row.bonusGate === "EMPTY" ? bonus === 0 : bonusLow;
+        level = warn ? "NEGATIVE" : "OK";
+      }
+    }
     const history = [
-      { at: now.toISOString(), value, error },
+      {
+        at: now.toISOString(),
+        value,
+        error,
+        ...(row.bonusEnabled && { bonus }),
+      },
       ...(Array.isArray(row.history) ? row.history : []),
     ].slice(0, 100);
     await tx.marketplaceAccount.update({
@@ -387,53 +477,81 @@ export async function report(
       data: {
         history,
         level,
+        bonusLevel,
         error,
         checkedAt: now,
         nextAt: new Date(now.getTime() + row.intervalMin * 60_000),
         ...(value !== null && { balance: value, balanceAt: now }),
+        ...(bonus !== null && { bonusBalance: bonus, bonusAt: now }),
       },
     });
-    let ticket: Ticket | null = null;
-    if (error) {
-      if (!row.error)
-        ticket = await tx.ticket.create({
+    const tickets: Ticket[] = [];
+    async function alert(
+      key: string,
+      title: string,
+      massage: string,
+      critical = false,
+    ) {
+      tickets.push(
+        await tx.ticket.create({
           data: {
             source: "BACKEND",
-            severity: "HIGH",
-            dedupeKey: prefix(id) + "error",
-            title: "Не удалось проверить баланс · " + cabinet,
-            massage: error,
+            severity: critical ? "CRITICAL" : "HIGH",
+            dedupeKey: prefix(id) + key,
+            title: title + " · " + cabinet,
+            massage,
           },
-        });
-    } else if (value !== null) {
+        }),
+      );
+    }
+    if (error && error !== row.error) {
       if (row.error) await close(tx, id, "error");
-      if (level !== row.level) {
-        await close(tx, id, "amount");
-        if (level !== "OK" && !(row.level === "NEGATIVE" && level === "LOW")) {
-          const negative = level === "NEGATIVE";
-          ticket = await tx.ticket.create({
-            data: {
-              source: "BACKEND",
-              severity: negative ? "CRITICAL" : "HIGH",
-              dedupeKey: prefix(id) + "amount:" + level,
-              title:
-                (negative ? "Отрицательный баланс" : "Низкий баланс") +
-                " · " +
-                cabinet,
-              massage:
-                "Баланс маркетплейса " +
-                money(value) +
-                (threshold === null ? "" : ". Порог " + money(threshold)) +
-                ".",
-            },
-          });
-        }
+      await alert("error", "Не удалось проверить баланс", error);
+    } else if (!error && row.error) await close(tx, id, "error");
+    const summary = [
+      "Баланс маркетплейса " + (value === null ? "не прочитан" : money(value)),
+      ...(row.bonusEnabled
+        ? [
+            "Бонусы " + (bonus === null ? "не прочитаны" : bonus + " бал."),
+            "Порог бонусов " + bonusThreshold + " бал.",
+          ]
+        : []),
+    ].join("\n");
+    if (level !== row.level) {
+      await close(tx, id, "amount:");
+      if (level !== "OK" && !(row.level === "NEGATIVE" && level === "LOW")) {
+        const negative = level === "NEGATIVE";
+        await alert(
+          "amount:" + level,
+          negative ? "Отрицательный баланс" : "Низкий баланс",
+          summary +
+            (threshold === null || negative
+              ? ""
+              : "\nПорог баланса " + money(threshold)),
+          negative,
+        );
       }
     }
-    return ticket;
+    if (bonusLevel !== row.bonusLevel) {
+      await close(tx, id, "bonus:");
+      if (
+        bonusLevel !== "OK" &&
+        !(row.bonusLevel === "EMPTY" && bonusLevel === "LOW")
+      ) {
+        const empty = bonusLevel === "EMPTY";
+        await alert(
+          "bonus:" + bonusLevel,
+          empty ? "Закончились бонусы" : "Мало бонусов",
+          summary,
+          empty,
+        );
+      }
+    }
+    return { tickets, ...(row.bonusEnabled && { bonusRead: bonus !== null }) };
   });
-  if (notification) publishTicket(notification);
-  return { ok: true, read: value !== null };
+  const { tickets, ...extra } = result;
+  for (const ticket of tickets) publishTicket(ticket);
+  return { ok: true, read: value !== null, ...extra };
 }
 
 export async function getScenario(id: number) {
@@ -444,6 +562,7 @@ export async function getScenario(id: number) {
     name: row.name,
     revision: row.revision,
     enabled: row.enabled,
+    bonusEnabled: row.bonusEnabled,
     versions: loadVersions(row.template),
   };
 }
@@ -456,6 +575,10 @@ export async function setScenario(
   return prisma.$transaction(async (tx) => {
     const row = await tx.marketplaceAccount.findUnique({ where: { id } });
     if (!row || revision !== row.revision) throw conflict();
+    if (row.bonusEnabled && !hasBonusRead(template))
+      throw HttpError.badRequest(
+        "Добавьте шаг READ с fieldKey bonusBalance или выключите учёт бонусов в настройках кабинета.",
+      );
     const versions = loadVersions(row.template);
     const current = versions[0];
     const changed = current && domains(template) !== domains(current.dto);
@@ -479,6 +602,9 @@ export async function setScenario(
           password && {
             credentials: encryptJson({ login, password }),
             level: "OK",
+            bonusLevel: "OK",
+            bonusBalance: null,
+            bonusAt: null,
             error: null,
             balance: null,
             checkedAt: null,
@@ -494,6 +620,7 @@ export async function setScenario(
       name: row.name,
       revision: revision + 1,
       enabled: row.enabled,
+      bonusEnabled: row.bonusEnabled,
       versions: [version, ...versions].slice(0, 20),
     };
   });

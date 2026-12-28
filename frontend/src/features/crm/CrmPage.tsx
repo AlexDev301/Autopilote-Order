@@ -440,7 +440,7 @@ function OutboxTab() {
                 title: 'Что пишем',
                 render: o => (
                   <Text size="sm" ff="monospace">
-                    {o.kind}
+                    {o.kind === 'TTN:auto' ? 'Автозамена ТТН' : o.kind === 'TTN:confirmed' ? 'Подтверждённая ТТН' : o.kind}
                   </Text>
                 )
               },
@@ -465,7 +465,9 @@ function OutboxTab() {
                 title: '',
                 textAlign: 'right',
                 render: o =>
-                  o.status === 'FAILED' &&
+                  o.status === 'FAILED' && o.kind === 'TTN:auto' ? (
+                    o.orderId && <Button component="a" href={'/orders/' + o.orderId} size="compact-xs" variant="light">К заданию</Button>
+                  ) : o.status === 'FAILED' &&
                   hasRole('ADMIN') && (
                     <Button
                       size="compact-xs"

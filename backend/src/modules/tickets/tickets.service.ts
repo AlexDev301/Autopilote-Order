@@ -130,8 +130,9 @@ export const TICKET_KINDS = {
   unavailable: { label: 'Нет товара / другая цена', where: [{ dedupeKey: { endsWith: ':unavailable' } }] },
   site: { label: 'Изменился сайт поставщика', where: [{ dedupeKey: { startsWith: 'template:' } }] },
   ttn: {
-    label: 'ТТН (таймаут, PDF, нет в CRM)',
+    label: 'ТТН (замена, таймаут, PDF, нет в CRM)',
     where: [
+      { dedupeKey: { endsWith: ':supplier-ttn-change' } },
       { dedupeKey: { endsWith: ':ttn-timeout' } },
       { dedupeKey: { endsWith: ':ttn-pdf' } },
       { dedupeKey: { endsWith: ':no-crm-ttn' } }

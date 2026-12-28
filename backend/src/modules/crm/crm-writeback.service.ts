@@ -1,3 +1,7 @@
+import { policySelect, stopReason } from '@/modules/suppliers/ttn-replacement';
+import type { Review } from '@/modules/orders/supplier-review';
+import { sdOrderSchema } from './salesdrive/salesdrive.types';
+import { normalizeTtn } from '@/modules/orders/ttn-format';
 import { env } from '@/config/env';
 import type { Prisma } from '@/generated/prisma/client';
 import { prisma } from '@/lib/prisma';
@@ -36,7 +40,12 @@ export async function enqueue(
 /** «ID Автозамовлення» = ID задания в сервисе (заодно признак, что заявка уже в сервисе) */
 export function enqueueTaskId(order: { id: number; originalId: string }, db: Db = prisma) {
   return enqueue(
-    { orderId: order.id, crmId: order.originalId, kind: 'TASK_ID', data: { [env.SALESDRIVE_FIELD_TASK_ID]: String(order.id) } },
+    {
+      orderId: order.id,
+      crmId: order.originalId,
+      kind: 'TASK_ID',
+      data: { [env.SALESDRIVE_FIELD_TASK_ID]: String(order.id) }
+    },
     db
   );
 }
@@ -116,6 +125,138 @@ export async function processOutbox(limit = 10, opts: { manual?: boolean } = {})
   return stats;
 }
 
+// Проверка перед повтором защищает от поздней отправки старой ТТН и ручных изменений в SalesDrive.
+async function sendConfirmedNumber(orderId: number | null, crmId: string, data: Record<string, unknown>, manual: boolean) {
+  if (!orderId || !env.SALESDRIVE_PUSH_TTN) throw new sd.SalesDriveError('Отправка ТТН отключена или задание удалено', 422);
+  const order = await prisma.order.findUnique({
+    where: { id: orderId },
+    include: { cancellation: { select: { state: true } } }
+  });
+  const accepted = order?.supplierTtnAccepted as { from: string | null; to: string; carrier: string } | null;
+  if (
+    !order ||
+    !accepted ||
+    order.originalId !== crmId ||
+    order.deliveryNumber !== accepted.to ||
+    (data[accepted.carrier] as { ttn?: string } | undefined)?.ttn !== accepted.to ||
+    order.supplierCanceledAt ||
+    order.refusedAt ||
+    order.taskStatus === 'CANCELED' ||
+    (order.cancellation && ['PENDING', 'CLAIMED', 'AUTHORIZED', 'DONE'].includes(order.cancellation.state))
+  )
+    throw new sd.SalesDriveError('Подтверждение устарело. Повторно проверьте заказ и ТТН.', 422);
+  const { number } = await checkCrmNumber(crmId, accepted, manual);
+  if (number === accepted.to) return;
+  await sd.updateOrder(crmId, { [accepted.carrier]: { ttn: accepted.to } }, { manual });
+}
+
+async function checkCrmNumber(crmId: string, accepted: Pick<Review, 'from' | 'to'>, manual: boolean) {
+  const response = await sd.listOrders(
+    { page: 1, limit: 5, filter: { id: { from: crmId, to: crmId } } },
+    { manual, noWait: true }
+  );
+  const rows = response.data.flatMap((raw) => {
+    const parsed = sdOrderSchema.safeParse(raw);
+    return parsed.success && String(parsed.data.id) === crmId ? [parsed.data] : [];
+  });
+  const item = rows[0];
+  if (
+    !item ||
+    rows.length !== 1 ||
+    (item.rejectionReasonId && (await settings.get('refusalMonitoring')).useRejectionReason) ||
+    (item.statusId && (await settings.refusalStatusIds()).includes(item.statusId))
+  )
+    throw new sd.SalesDriveError('Заявка в SalesDrive не найдена однозначно или получен отказ.', 422);
+  const details = item.ord_delivery_data;
+  const numbers = [
+    ...new Set(
+      (Array.isArray(details) ? details : [details])
+        .map((d) => d?.trackingNumber?.trim())
+        .filter(Boolean)
+        .map((n) => normalizeTtn(n))
+    )
+  ];
+  if (
+    numbers.length > 1 ||
+    numbers.includes(null) ||
+    (numbers.length && numbers[0] !== accepted.to && numbers[0] !== normalizeTtn(accepted.from))
+  )
+    throw new sd.SalesDriveError('В SalesDrive уже другая ТТН. Сверьте номера вручную.', 422);
+  return { number: numbers[0], statusId: item.statusId ?? null };
+}
+
+// Перед автоматической записью читаем живую заявку и повторно проверяем правило.
+// При повторе после сбоя уже записанный номер не отправляем второй раз.
+async function automaticNumber(autoId: number, id: number | null, crmId: string, manual: boolean) {
+  if (!id || !env.SALESDRIVE_PUSH_TTN) throw new sd.SalesDriveError('Запись ТТН недоступна.', 422);
+  const { canRead, commitNumber } = await import('@/modules/orders/supplier-review');
+  const before = await prisma.order.findUnique({ where: { id } });
+  const r = before?.supplierTtnReview as Review | null;
+  if ((before?.supplierTtnAccepted as Review | null)?.autoId === autoId) return 'done';
+  if (
+    !before ||
+    !r ||
+    r.autoId !== autoId ||
+    !canRead(before) ||
+    before.originalId !== crmId ||
+    before.refusedAt ||
+    before.deliveryNumber !== r.from ||
+    before.supplierTtnSeen !== r.to ||
+    before.supplierTtnCheckError
+  )
+    return 'obsolete';
+  if (before.checkToken || before.manualStatusCheck || before.manualTtnCheck) {
+    if (Date.now() - Date.parse(r.at) < 180000) return 'waiting';
+    throw new sd.SalesDriveError('Проверка у поставщика не завершилась. Сверьте ТТН вручную.', 422);
+  }
+  const current = await checkCrmNumber(crmId, r, manual);
+  const refused = await settings.refusalStatusIds();
+  return prisma.$transaction(
+    async (tx) => {
+      await tx.$queryRaw`SELECT id FROM orders WHERE id=${id} FOR UPDATE`;
+      const o = await tx.order.findUnique({
+        where: { id },
+        include: { supplier: { select: policySelect }, cancellation: { select: { state: true } } }
+      });
+      if (
+        !o ||
+        (o.supplierTtnReview as Review | null)?.autoId !== autoId ||
+        o.originalId !== crmId ||
+        !canRead(o) ||
+        o.placedAt?.toISOString() !== r.placedAt ||
+        o.supplierOrderId !== r.supplierOrderId ||
+        o.supplierId !== r.supplierId ||
+        o.deliveryNumber !== r.from ||
+        o.supplierTtnSeen !== r.to ||
+        o.supplierTtnCheckError ||
+        normalizeTtn(r.to) !== r.to ||
+        o.refusedAt ||
+        (o.crmStatusId && refused.includes(o.crmStatusId)) ||
+        (o.cancellation && ['PENDING', 'CLAIMED', 'AUTHORIZED', 'DONE'].includes(o.cancellation.state))
+      )
+        throw new sd.SalesDriveError('Заказ изменился или отменён. Проверьте номер вручную.', 422);
+      if (o.checkToken || o.manualStatusCheck || o.manualTtnCheck) return 'waiting';
+      const fresh =
+        !!o.supplierStatusCheckedAt && (!r.awaitStatus || o.supplierStatusCheckedAt.getTime() >= Date.parse(r.at));
+      const reason = await stopReason(tx, o, fresh, current);
+      if (reason) {
+        if (
+          current.statusId &&
+          o.supplier?.ttnStopCrmIds.includes(current.statusId) &&
+          !o.ttnSeenStatuses.includes('c:' + current.statusId)
+        )
+          await tx.order.update({ where: { id }, data: { ttnSeenStatuses: { push: 'c:' + current.statusId } } });
+        await tx.order.update({ where: { id }, data: { supplierTtnReview: { ...r, reason } } });
+        return 'blocked';
+      }
+      if (current.number !== r.to) await sd.updateOrder(crmId, { [r.carrier]: { ttn: r.to } }, { manual, noWait: true });
+      await commitNumber(tx, o, r, null);
+      return 'done';
+    },
+    { timeout: env.SALESDRIVE_TIMEOUT_MS + 5000 }
+  );
+}
+
 async function sendOne(id: number, manual = false): Promise<'sent' | 'deferred' | 'failed' | 'rate_limited' | 'skipped'> {
   // Захват записи (lease), чтобы два инстанса не отправили одно и то же
   const { count } = await prisma.crmOutbox.updateMany({
@@ -128,16 +269,60 @@ async function sendOne(id: number, manual = false): Promise<'sent' | 'deferred' 
   try {
     // A late placement or TTN must not replace a refusal while the runner verifies it.
     const data = { ...(row.data as Record<string, unknown>) };
-    if (row.kind === 'STATUS:manual') {
+    if (row.kind === 'TTN:auto') {
+      const result = await automaticNumber(id, row.orderId, row.crmId, manual);
+      if (result === 'waiting') {
+        await prisma.crmOutbox.update({ where: { id }, data: { nextAttemptAt: new Date(Date.now() + 10000) } });
+        return 'deferred';
+      }
+      if (result === 'blocked') {
+        await prisma.crmOutbox.update({
+          where: { id },
+          data: {
+            status: 'FAILED',
+            lastError: 'Автозамена остановлена по правилу поставщика. Проверьте ТТН в карточке задания.'
+          }
+        });
+        return 'failed';
+      }
+      if (result === 'obsolete') {
+        await prisma.crmOutbox.update({
+          where: { id },
+          data: { status: 'FAILED', lastError: 'Нет актуальной замены. Проверьте ТТН в карточке задания.' }
+        });
+        return 'skipped';
+      }
+    } else if (row.kind === 'TTN:confirmed') {
+      await sendConfirmedNumber(row.orderId, row.crmId, data, manual);
+    } else if (row.kind === 'STATUS:manual') {
       const { sendManualStatus } = await import('./manual-status');
-      await sendManualStatus(row.orderId,row.crmId,data);
+      await sendManualStatus(row.orderId, row.crmId, data);
     } else {
+      if (row.kind === 'TTN' && row.orderId) {
+        const order = await prisma.order.findUnique({
+          where: { id: row.orderId },
+          select: { supplierTtnAccepted: true, deliveryNumber: true }
+        });
+        const shipment = Object.values(data).find((v) => v && typeof v === 'object' && 'ttn' in v) as
+          { ttn?: string } | undefined;
+        if (order?.supplierTtnAccepted && shipment?.ttn && normalizeTtn(shipment.ttn) !== normalizeTtn(order.deliveryNumber))
+          throw new sd.SalesDriveError('Эта ТТН устарела. Проверьте актуальный номер в задании.', 422);
+      }
       if (row.orderId && data.statusId !== undefined) {
-        const order = await prisma.order.findUnique({where:{id:row.orderId}, select:{
-          refusedAt:true,crmStatusId:true,cancellation:{select:{state:true}}
-        }});
-        if (order?.refusedAt || (order?.crmStatusId && (await settings.refusalStatusIds()).includes(order.crmStatusId)) ||
-          (order?.cancellation && ['PENDING','CLAIMED','AUTHORIZED','DONE'].includes(order.cancellation.state))) delete data.statusId;
+        const order = await prisma.order.findUnique({
+          where: { id: row.orderId },
+          select: {
+            refusedAt: true,
+            crmStatusId: true,
+            cancellation: { select: { state: true } }
+          }
+        });
+        if (
+          order?.refusedAt ||
+          (order?.crmStatusId && (await settings.refusalStatusIds()).includes(order.crmStatusId)) ||
+          (order?.cancellation && ['PENDING', 'CLAIMED', 'AUTHORIZED', 'DONE'].includes(order.cancellation.state))
+        )
+          delete data.statusId;
       }
       if (Object.keys(data).length) await sd.updateOrder(row.crmId, data, { manual });
     }
@@ -187,7 +372,12 @@ async function sendOne(id: number, manual = false): Promise<'sent' | 'deferred' 
 // API
 // ---------------------------------------------------------------------------
 
-export async function list(query: { status?: 'PENDING' | 'SENT' | 'FAILED'; orderId?: number; page: number; limit: number }) {
+export async function list(query: {
+  status?: 'PENDING' | 'SENT' | 'FAILED';
+  orderId?: number;
+  page: number;
+  limit: number;
+}) {
   const where = { status: query.status, orderId: query.orderId };
   const [items, total] = await Promise.all([
     prisma.crmOutbox.findMany({
@@ -203,7 +393,7 @@ export async function list(query: { status?: 'PENDING' | 'SENT' | 'FAILED'; orde
 
 export async function counts() {
   const rows = await prisma.crmOutbox.groupBy({ by: ['status'], _count: { _all: true } });
-  return Object.fromEntries(rows.map(r => [r.status, r._count._all]));
+  return Object.fromEntries(rows.map((r) => [r.status, r._count._all]));
 }
 
 /** Повторить проваленную запись */
@@ -211,6 +401,18 @@ export async function retry(id: number) {
   const row = await prisma.crmOutbox.findUnique({ where: { id } });
   if (!row) throw HttpError.notFound('Outbox item not found');
   if (row.status === 'SENT') throw HttpError.conflict('Уже отправлено');
+  if (row.kind === 'TTN:auto') throw HttpError.conflict('Проверьте замену ТТН в карточке задания.');
+  if (row.kind === 'TTN' && row.orderId) {
+    const order = await prisma.order.findUnique({
+      where: { id: row.orderId },
+      select: { supplierTtnAccepted: true, deliveryNumber: true }
+    });
+    const oldTtn = Object.values(row.data as Record<string, unknown>).find(
+      (v) => v && typeof v === 'object' && 'ttn' in v
+    ) as { ttn?: string } | undefined;
+    if (order?.supplierTtnAccepted && oldTtn?.ttn && oldTtn.ttn !== order.deliveryNumber)
+      throw HttpError.conflict('После этой записи ТТН уже менялась. Проверьте актуальный номер в задании.');
+  }
   // В PENDING запись может уже отправляться. Не сбрасывать блокировку воркера.
   const [retried] = await prisma.crmOutbox.updateManyAndReturn({
     where: { id, status: 'FAILED' },
@@ -229,19 +431,27 @@ export async function resendAll(opts: { since?: Date } = {}) {
   if (!isWritebackEnabled()) return { orders: 0, taskIds: 0, ttns: 0 };
   const orders = await prisma.order.findMany({
     where: opts.since ? { createdAt: { gte: opts.since } } : {},
-    select: { id: true, originalId: true, deliveryNumber: true, deliveryProvider: true },
+    select: { id: true, originalId: true, deliveryNumber: true, deliveryProvider: true, supplierTtnReview: true },
     orderBy: { id: 'asc' }
   });
   let ttns = 0;
   for (const o of orders) {
     await enqueueTaskId(o);
-    if (o.deliveryNumber && env.SALESDRIVE_PUSH_TTN) {
-      await enqueue({ orderId: o.id, crmId: o.originalId, kind: 'TTN', data: { [sd.carrierFromProvider(o.deliveryProvider)]: { ttn: o.deliveryNumber } } });
+    if (o.deliveryNumber && !o.supplierTtnReview && env.SALESDRIVE_PUSH_TTN) {
+      await enqueue({
+        orderId: o.id,
+        crmId: o.originalId,
+        kind: 'TTN',
+        data: { [sd.carrierFromProvider(o.deliveryProvider)]: { ttn: o.deliveryNumber } }
+      });
       ttns++;
     }
   }
   // Статус автозаказа: сбросить «что уже записано» - следующий проход поставит в очередь заново
   // Сбросить «уже записано»: статус и номер у поставщика уйдут заново при следующем проходе
-  await prisma.order.updateMany({ where: { id: { in: orders.map(o => o.id) } }, data: { crmTaskStatus: null, crmSupplierOrderId: null } });
+  await prisma.order.updateMany({
+    where: { id: { in: orders.map((o) => o.id) } },
+    data: { crmTaskStatus: null, crmSupplierOrderId: null }
+  });
   return { orders: orders.length, taskIds: orders.length, ttns };
 }

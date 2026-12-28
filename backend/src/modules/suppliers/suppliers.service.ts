@@ -1,3 +1,4 @@
+import { validateReplacement } from './ttn-replacement';
 import { decryptJson, decryptOpt, encrypt, encryptJson } from '@/lib/crypto';
 import { invalidateCredentialsCache } from './credentials-gate';
 import { prisma } from '@/lib/prisma';
@@ -99,6 +100,9 @@ type SupplierDto = {
   commentRotate?: boolean;
   failStreakLimit?: number | null;
   statusCheckIntervalMin?: number;
+  ttnReplacementMode?: 'MANUAL'|'AUTO'|'UNTIL_STATUS';
+  ttnStopKeys?: string[];
+  ttnStopCrmIds?: number[];
   statusCheckDays?: number;
   ttnCheckIntervalMin?: number;
   ttnWaitHours?: number;
@@ -151,6 +155,7 @@ export async function create(dto: SupplierDto & { name: string }) {
 export async function update(id: number, dto: SupplierDto) {
   const before = await findOrThrow(id);
   validateCod(dto, before);
+  await validateReplacement(id,dto);
   await assertLookupIdFree(dto.lookupSupplierId, id);
   const gateChanged = (dto.trackBalance !== undefined && dto.trackBalance !== before.trackBalance)
     || (dto.paymentMode !== undefined && dto.paymentMode !== before.paymentMode);

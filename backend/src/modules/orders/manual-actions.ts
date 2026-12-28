@@ -63,7 +63,7 @@ export async function manualChange(
         lockedAt: null,
         lockedBy: null,
         claimToken: null,
-        checkKind: null,
+        manualTtnCheck:false,manualStatusCheck:false,checkKind: null,
         checkToken: null,
         checkLockedBy: null,
         checkLockedAt: null,

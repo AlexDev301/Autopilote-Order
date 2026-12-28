@@ -133,7 +133,7 @@ export default function OrdersPage() {
     enabled: !settings.isPending,
     // Пока грузится следующая страница - показываем текущую, без «мигания» пустой таблицы
     placeholderData: keepPreviousData,
-    refetchInterval: 30_000
+    refetchInterval: 15_000
   });
 
   // Поиск: поле ввода локальное, в URL (и в запрос) уходит с задержкой
@@ -445,6 +445,16 @@ export default function OrdersPage() {
                         </Tooltip>
                       )}
                     </Group>
+                    {!o.supplierTtnReview && o.supplierTtnAccepted?.automatic && (
+                      <Tooltip label={o.supplierTtnAccepted.from + ' → ' + o.supplierTtnAccepted.to} withArrow>
+                        <Badge size="sm" color="blue">ТТН заменена автоматически</Badge>
+                      </Tooltip>
+                    )}
+                    {o.supplierTtnReview && (
+                      <Tooltip label={(o.supplierTtnReview.from || 'Нет номера') + ' → ' + o.supplierTtnReview.to} withArrow>
+                        <Badge size="sm" color="orange" variant="filled">{o.supplierTtnReview.from ? 'ТТН изменена' : 'Новая ТТН'}</Badge>
+                      </Tooltip>
+                    )}
                     {o.failReason && (
                       <Text size="xs" c="red">
                         {FAIL_REASON[o.failReason]}
@@ -567,9 +577,10 @@ export default function OrdersPage() {
                 accessor: 'deliveryNumber',
                 title: 'ТТН',
                 render: o => (
-                  <Text size="sm" ff="monospace">
-                    {orDash(o.deliveryNumber)}
-                  </Text>
+                  <Stack gap={2}>
+                    <Text size="sm" ff="monospace">{orDash(o.deliveryNumber)}</Text>
+                    {o.supplierTtnReview && <Text size="sm" ff="monospace" fw={600} c="orange">→ {o.supplierTtnReview.to}</Text>}
+                  </Stack>
                 )
               },
               {

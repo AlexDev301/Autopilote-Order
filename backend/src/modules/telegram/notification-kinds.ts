@@ -16,6 +16,7 @@ export const notificationKinds = {
   payment: 'Оплата поставщику',
   refusal: 'Отказ покупателя',
   cancel: 'Отмена у поставщика',
+  supplierTtnChange: 'Поставщик изменил ТТН',
   ttn: 'ТТН и PDF',
   site: 'Изменился сайт поставщика',
   runner: 'Исполнитель не отвечает',
@@ -52,6 +53,7 @@ export function notificationKind(t: Pick<AppEvents['ticket.created'][0], 'dedupe
   if (key.endsWith(':refusal')) return 'refusal';
   if (key.endsWith(':placement')) return 'placement';
   if (key.endsWith(':unavailable')) return t.title.startsWith('Изменилась цена') ? 'price' : 'unavailable';
+  if (key.endsWith(':supplier-ttn-change')) return 'supplierTtnChange';
   if (/:(ttn-timeout|ttn-pdf|no-crm-ttn)$/.test(key)) return 'ttn';
   if (key.endsWith(':stale')) return 'runner';
   if (/:(data|supplier|supplier-choice)$/.test(key)) return 'data';

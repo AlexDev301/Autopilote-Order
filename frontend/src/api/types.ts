@@ -158,7 +158,21 @@ export interface OrderItem {
 
 export type FulfillmentSource = 'SUPPLIER' | 'OWN_STOCK';
 
+export type SupplierTtnReview = { reason?:string; automatic?:boolean; from:string|null; to:string; at:ISODate; carrier:string };
 export interface Order {
+  supplierCheck?:{api:boolean;ttn:boolean;status:boolean;busy:boolean}|null;
+  supplierTtnCheckedAt?:ISODate|null;
+  supplierStatusCheckedAt?:ISODate|null;
+  supplierTtnSeen?:string|null;
+  supplierTtnReview?:SupplierTtnReview|null;
+  supplierTtnAccepted?:(SupplierTtnReview & {confirmedAt:ISODate})|null;
+  autoTtnWrite?:{status:string}|null;
+  ttnWriteState?:string|null;
+  ttnConfirmEnabled?:boolean;
+  manualTtnCheck?:boolean;
+  manualStatusCheck?:boolean;
+  supplierStatusCheckError?:string|null;
+  supplierTtnCheckError?:string|null;
   id: number;
   originalId: string;
   supplierOrderId: string | null;
@@ -430,6 +444,9 @@ export interface Supplier {
   pauseReason: string | null;
   /** Мониторинг у поставщика */
   statusCheckIntervalMin: number;
+  ttnReplacementMode: 'MANUAL'|'AUTO'|'UNTIL_STATUS';
+  ttnStopKeys: string[];
+  ttnStopCrmIds: number[];
   statusCheckDays: number;
   ttnCheckIntervalMin: number;
   ttnWaitHours: number;
@@ -531,6 +548,9 @@ export interface SupplierDto {
   commentRotate?: boolean;
   failStreakLimit?: number | null;
   statusCheckIntervalMin?: number;
+  ttnReplacementMode?: 'MANUAL'|'AUTO'|'UNTIL_STATUS';
+  ttnStopKeys?: string[];
+  ttnStopCrmIds?: number[];
   statusCheckDays?: number;
   ttnCheckIntervalMin?: number;
   ttnWaitHours?: number;

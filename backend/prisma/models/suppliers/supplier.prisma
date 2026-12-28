@@ -56,6 +56,9 @@ model Supplier {
   pauseReason      String?            @map("pause_reason")
   // Мониторинг у поставщика: как часто проверять статус (и сколько дней после размещения), как часто искать ТТН
   statusCheckIntervalMin Int          @default(60) @map("status_check_interval_min")
+  ttnReplacementMode String @default("MANUAL") @map("ttn_replacement_mode")
+  ttnStopKeys String[] @default([]) @map("ttn_stop_keys")
+  ttnStopCrmIds Int[] @default([]) @map("ttn_stop_crm_ids")
   statusCheckDays        Int          @default(14) @map("status_check_days")
   ttnCheckIntervalMin    Int          @default(30) @map("ttn_check_interval_min")
   // Сколько ждать ТТН поставщика, если её ищет шаблон «Ожидание ТТН» (без шаблона - TTN_TIMEOUT_MIN из .env)

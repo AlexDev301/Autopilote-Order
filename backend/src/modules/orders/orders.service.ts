@@ -1,3 +1,4 @@
+import { checkOptions, canWrite, clearObservation, closeReview } from './supplier-review';
 import { displayStatus, statusIndex } from '@/modules/crm/order-status';
 import { checkBeforeSubmit } from './check-before-submit';
 import { hasScopes } from '@/modules/api-keys/api-key.scopes';
@@ -65,7 +66,7 @@ async function present(order: OrderWithRelations, includeRaw = false, includeBuy
   const readFiles = auth?.type !== 'apiKey' || hasScopes(auth.scopes, ['files:read']);
   // claimToken наружу не отдаём - его получает только BAS в ответе на claim.
   // Отчёт BlackBox (ФИО, невыкупы) - только пользователям панели в карточке задания, не BAS и не в списке
-  const { crmPayload, recipientPhoneHash: _h, customer, claimToken: _ct, checkToken: _check, buyerReport, _count, ...rest } = order;
+  const { crmPayload, recipientPhoneHash: _h, customer, claimToken: _ct, checkToken: _check, ttnSeenStatuses: _seen, buyerReport, _count, ...rest } = order;
   const { phoneHash: _ph, ...cust } = customer;
   const reason = blockedReason(order, await buyerCheck.isActive(),
     order.supplierId !== null && (await suppliersMissingCredentials()).has(order.supplierId));
@@ -221,6 +222,8 @@ async function findOrThrow(id: number) {
 export async function getById(id: number, includeRaw = false, includeBuyerReport = false, auth?: AuthContext) {
   const order = await findOrThrow(id);
   const index = await statusIndex();
+  const acceptedId=(order.supplierTtnAccepted as {autoId?:number}|null)?.autoId;
+  const autoId=(order.supplierTtnReview as {autoId?:number}|null)?.autoId;
   const lastWrite = auth?.type === 'user' ? await prisma.crmOutbox.findFirst({
     where:{orderId:id,kind:'STATUS:manual'},orderBy:{id:'desc'},select:{data:true,status:true}
   }) : null;
@@ -228,6 +231,13 @@ export async function getById(id: number, includeRaw = false, includeBuyerReport
     ...(await present(order, includeRaw, includeBuyerReport, auth)),
     ...displayStatus(order, index),
     ...(auth?.type === 'user' && {
+      supplierCheck: await checkOptions(order),
+      autoTtnWrite: autoId ? await prisma.crmOutbox.findUnique({where:{id:autoId},select:{status:true}}):null,
+      ttnConfirmEnabled: auth.role==='ADMIN' && canWrite(),
+      ttnWriteState: order.supplierTtnAccepted ? (await prisma.crmOutbox.findFirst({
+        where: { orderId:id, ...(acceptedId ? {id:acceptedId} : {kind:'TTN:confirmed'}) },
+        orderBy: {id:'desc'}, select: {status:true}
+      }))?.status : null,
       cancellationState: (await prisma.supplierCancellation.findUnique({where:{orderId:id},select:{state:true}}))?.state ?? null,
       crmWriteState: lastWrite?.status ?? null,
       pendingCrmStatus: lastWrite?.status === 'PENDING' ? (lastWrite.data as {statusId:number}).statusId : null,
@@ -572,6 +582,7 @@ export async function reportPlacement(id: number, dto: PlacementResultDto, auth:
           supplierOrderId: dto.supplierOrderId,
           supplierId: dto.supplierId ?? undefined,
           placedAt: new Date(now),
+          ...clearObservation,checkToken:null,checkKind:null,checkLockedAt:null,checkLockedBy:null,
           ttnDeadline: ttnKnown ? null : new Date(now + ttnWaitMs),
           ttnWaitFrom: null,
           nextTtnCheckAt: ttnKnown ? null : new Date(now + monitor.ttnCheckIntervalMin * 60_000),
@@ -585,6 +596,7 @@ export async function reportPlacement(id: number, dto: PlacementResultDto, auth:
         }
       });
       if (result.count) {
+        if(order.supplierTtnReview)await closeReview(tx,id);
         // A no-debit placement without a reading must not invalidate a still valid balance.
         const mayDebit = !order.balanceExempt || supplierId !== order.supplierId || Boolean(placementMoney.charged);
         await applyMoney(id, supplierId, placementMoney, tx, mayDebit);
@@ -757,7 +769,7 @@ export async function reportUnavailable(id: number, dto: UnavailableDto, auth: A
  * Запись пройдёт, только если это та же попытка оформления: WAITING_TTN, тот же placedAt и номер у поставщика.
  * Задание успели снять и оформить заново - запись не изменит ни одной строки (устаревший результат).
  */
-export type TtnAttemptGuard = { placedAt: Date | null; supplierOrderId: string | null };
+export type TtnAttemptGuard = { deliveryNumber?:string|null;supplierId?:number|null;placedAt: Date | null; supplierOrderId: string | null };
 
 export async function setTtn(id: number, rawDto: TtnDto, auth: AuthContext | undefined, attempt?: TtnAttemptGuard) {
   // Формат номера - для всех каналов (схема HTTP уже нормализовала; здесь - мониторинг и внутренние вызовы)
@@ -769,7 +781,7 @@ export async function setTtn(id: number, rawDto: TtnDto, auth: AuthContext | und
   const allowed: TaskStatus[] = auth?.type === 'apiKey' || attempt ? ['WAITING_TTN'] : ['WAITING_TTN', 'FAILED', 'PROCESSING'];
   const owner = {
     ...ownerWhere(auth, dto.claimToken, id),
-    ...(attempt && { placedAt: attempt.placedAt, supplierOrderId: attempt.supplierOrderId })
+    ...(attempt && { ...attempt, supplierCanceledAt:null, NOT:{cancellation:{state:{in:["PENDING","CLAIMED","AUTHORIZED"]}}} })
   };
 
   if (dto.ttnFileKey) await files.getByKey(dto.ttnFileKey, 'TTN');
@@ -910,7 +922,7 @@ export async function update(id: number, dto: UpdateOrderDto, actor?: OrderActor
           taskStatus: dto.taskStatus,
           ...release,
           // Выданная проверка статуса / ТТН относится к прежней попытке: её отчёт получит 409 и ничего не изменит
-          checkToken: null,
+          manualTtnCheck:false,manualStatusCheck:false,checkToken: null,
           checkKind: null,
           checkLockedAt: null,
           checkLockedBy: null,
@@ -958,7 +970,8 @@ export async function update(id: number, dto: UpdateOrderDto, actor?: OrderActor
           ...(dto.ttnFileRequired !== undefined && { ttnFileRequired: dto.ttnFileRequired }),
           // Конкретный поставщик вручную - синхронизация его больше не меняет;
           // отвязка (null) возвращает выбор поставщика синхронизации
-          ...(supplierChanged && { supplierId: dto.supplierId, supplierManual: dto.supplierId !== null }),
+          ...(supplierChanged && { supplierId: dto.supplierId, supplierManual: dto.supplierId !== null, ...clearObservation,checkToken:null,checkKind:null,checkLockedBy:null,checkLockedAt:null }),
+          ...(ttnChanged && {supplierTtnReview:Prisma.DbNull}),
           deliveryNumber: dto.deliveryNumber,
           // Новая ТТН - старый PDF больше не актуален
           ...(ttnChanged && ttnPdf.resetForNumber),
@@ -971,6 +984,7 @@ export async function update(id: number, dto: UpdateOrderDto, actor?: OrderActor
         );
       }
       if (pending) await crm.enqueue(pending, tx);
+      if((supplierChanged||ttnChanged)&&order.supplierTtnReview)await closeReview(tx,id);
       fieldsApplied = true;
       if (dto.skipTtnItemIds) {
         await tx.orderItem.updateMany({ where: { orderId: id }, data: { skipTtn: false } });

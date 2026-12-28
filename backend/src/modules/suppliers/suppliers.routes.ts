@@ -1,3 +1,4 @@
+import { replacementFields } from './ttn-replacement';
 import * as marketplace from './marketplace';
 import { claimProbe, reportProbe } from './balance-probe';
 import { authenticate } from '@/shared/middlewares/authenticate';
@@ -77,6 +78,7 @@ const createSchema = z.object({
   status: z.boolean().optional()
 });
 const updateSchema = z.object({
+  ...replacementFields,
   name: z.string().trim().min(2).max(120).optional(),
   code: z.string().trim().max(20).nullable().optional(),
   ttnMode: z.enum(['SUPPLIER_TTN', 'OWN_TTN', 'BOTH']).optional(),

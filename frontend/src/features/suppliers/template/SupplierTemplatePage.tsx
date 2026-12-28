@@ -58,6 +58,7 @@ import { TemplateEditor } from './TemplateEditor';
 import { TemplateOverview } from './TemplateOverview';
 import { TemplateReference } from './TemplateReference';
 import { TemplateVersions } from './TemplateVersions';
+import { TtnReplacementSettings } from './TtnReplacementSettings';
 import { ApiMonitorCard } from './ApiMonitor';
 import { apiMonitorActive } from './api-monitor';
 import { MonitorSettings, SupplierStatuses } from './Monitoring';
@@ -266,6 +267,7 @@ function MonitorTiles({
         или необязательными шаблонами, по которым работает исполнитель
       </Text>
       <ApiMonitorCard supplier={supplier} onOpenSettings={onSelect} />
+      <TtnReplacementSettings key={JSON.stringify([supplier.id,supplier.ttnReplacementMode,supplier.ttnStopKeys,supplier.ttnStopCrmIds])} supplier={supplier} />
       <Space h="sm" />
       <SimpleGrid cols={{ base: 1, xs: 2, lg: 4 }} spacing="sm">
         {overview.monitors.map(m => (

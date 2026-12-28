@@ -1,3 +1,4 @@
+import { SupplierCheck, SupplierTtnAlert, SupplierTtnHistory } from './SupplierCheck';
 import {
   Alert,
   Anchor,
@@ -91,7 +92,10 @@ export default function OrderPage() {
     queryKey: qk.orders.detail(id),
     queryFn: () => ordersApi.get(id),
     enabled: Number.isInteger(id) && id > 0,
-    refetchInterval: 20_000
+    refetchInterval: q => {
+      const o = q.state.data;
+      return o?.manualTtnCheck || o?.manualStatusCheck || o?.supplierCheck?.busy || o?.ttnWriteState === 'PENDING' || o?.autoTtnWrite?.status === 'PENDING' ? 3000 : 15000;
+    }
   });
 
   if (!Number.isInteger(id) || getHttpStatus(order.error) === 404) return <NotFoundPage />;
@@ -318,6 +322,7 @@ function OrderView({ order }: { order: Order }) {
         </Group>
       </Group>
 
+      <SupplierTtnAlert order={order} />
       <OrderStatusNotice order={order} />
       <StockDecision order={order} />
       <CallBlock order={order} />
@@ -482,6 +487,7 @@ function OrderView({ order }: { order: Order }) {
               <Title order={3} mb="md">
                 Поставщик
               </Title>
+              <SupplierCheck order={order} />
               <InfoGrid
                 cols={1}
                 items={[
@@ -560,6 +566,7 @@ function OrderView({ order }: { order: Order }) {
               <Title order={3} mb="md">
                 ТТН
               </Title>
+              <SupplierTtnHistory order={order} />
               <InfoGrid
                 cols={1}
                 items={[

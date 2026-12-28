@@ -161,6 +161,8 @@ export const ordersApi = {
     ).then(r => r.data),
   /** Товар есть на нашем складе: отправка от поставщика (BAS) или со своего склада */
   decide: (id: number, dto: DecisionDto) => http.post<Order>(`/orders/${id}/decision`, dto).then(r => r.data),
+  supplierCheck:(id:number)=>http.post<{queued:boolean;ttn:boolean;status:boolean}>(`/orders/${id}/supplier-check`).then(r=>r.data),
+  confirmSupplierTtn:(id:number,dto:{from:string|null;to:string;at:string})=>http.post(`/orders/${id}/confirm-supplier-ttn`,dto),
   recheckStock: (id: number) => http.post<Order>(`/orders/${id}/stock-check`).then(r => r.data),
   skipStockCheck: (id: number) => http.post<Order>(`/orders/${id}/stock-check/skip`).then(r => r.data),
   setCall: (id: number, dto: CallDto) => http.patch<Order>(`/orders/${id}/call`, dto).then(r => r.data),

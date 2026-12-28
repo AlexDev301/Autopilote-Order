@@ -1,3 +1,4 @@
+import {confirmInput,confirmTtn,requestSupplierCheck} from './supplier-review';
 import { HttpError } from '@/shared/errors/http-error';
 import { manualAction, manualChange } from './manual-actions';
 import { authenticate } from '@/shared/middlewares/authenticate';
@@ -99,3 +100,11 @@ ordersRouter.post('/:id/buyer-check', panel, validate({ params: itemIdParamsSche
 ordersRouter.post('/:id/buyer-check/skip', panel, validate({ params: itemIdParamsSchema }), c.skipBuyerCheck);
 // Обзвон покупателя
 ordersRouter.patch('/:id/call', panel, validate({ params: itemIdParamsSchema, body: callSchema }), c.setCall);
+
+ordersRouter.post('/:id/supplier-check', panel, validate({params:itemIdParamsSchema}), async(req,res)=>{
+  res.json(await requestSupplierCheck((req.validated.params as ItemIdParams).id));
+});
+ordersRouter.post('/:id/confirm-supplier-ttn', authenticate({allow:['user'],roles:['ADMIN']}),validate({params:itemIdParamsSchema,body:confirmInput}),async(req,res)=>{
+  if(req.auth?.type!=='user')throw HttpError.forbidden();
+  res.json(await confirmTtn((req.validated.params as ItemIdParams).id,req.validated.body as z.infer<typeof confirmInput>,req.auth.userId));
+});

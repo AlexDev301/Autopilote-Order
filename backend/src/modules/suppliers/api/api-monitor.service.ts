@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import { Prisma } from '@/generated/prisma/client';
 import { decrypt } from '@/lib/crypto';
 import { prisma } from '@/lib/prisma';
@@ -28,14 +29,18 @@ const STATUS_DUE = (force: boolean) => Prisma.sql`(
   ${force ? Prisma.empty : Prisma.sql`AND COALESCE(o.next_status_check_at, o.placed_at) <= ${NOW}`}
 )`;
 
-type Claimed = { id: number; supplier_order_id: string };
+type Claimed = { id: number; supplier_order_id: string; check_token: string; placed_at: Date | null };
 
 /**
  * Взять пачку заказов поставщика, которым пора проверка, и сразу перенести следующую проверку на интервал вперёд
  * (атомарно, FOR UPDATE SKIP LOCKED: два экземпляра сервиса не проверят один заказ дважды).
  * force - без учёта времени следующей проверки («Проверить сейчас» в панели); exclude - уже проверенные в этом проходе.
  */
-async function claimBatch(supplierId: number, limit: number, force: boolean, exclude: number[]) {
+async function claimBatch(supplierId: number, limit: number, force: boolean, exclude: number[], orderId?: number) {
+  const token = randomUUID();
+  const selection = orderId
+    ? Prisma.sql`o.id=${orderId} AND o.placed_at IS NOT NULL AND o.task_status IN ('WAITING_TTN','TTN_RECEIVED','COMPLETED','FAILED')`
+    : Prisma.sql`(${TTN_DUE(force)} OR ${STATUS_DUE(force)})`;
   const notIn = exclude.length ? Prisma.sql`AND o.id NOT IN (${Prisma.join(exclude)})` : Prisma.empty;
   return prisma.$queryRaw<Claimed[]>`
     WITH cand AS (
@@ -47,19 +52,21 @@ async function claimBatch(supplierId: number, limit: number, force: boolean, exc
          AND o.supplier_order_id IS NOT NULL
          AND o.supplier_canceled_at IS NULL
          AND NOT EXISTS (SELECT 1 FROM supplier_cancellations c WHERE c.order_id = o.id AND c.state IN ('PENDING','CLAIMED','AUTHORIZED'))
-         AND (${TTN_DUE(force)} OR ${STATUS_DUE(force)})
+         AND o.check_token IS NULL AND ${selection}
          ${notIn}
        ORDER BY o.placed_at ASC, o.id ASC
        LIMIT ${limit}
        FOR UPDATE OF o SKIP LOCKED
     )
     UPDATE orders u
-       SET next_ttn_check_at = CASE WHEN u.task_status = 'WAITING_TTN'::task_status
+       SET check_token=${token}, check_locked_at=${NOW}, check_locked_by='supplier-api',check_kind=NULL,
+           manual_ttn_check=false,manual_status_check=false,
+           next_ttn_check_at = CASE WHEN u.task_status = 'WAITING_TTN'::task_status
                                     THEN ${NOW} + make_interval(mins => s.ttn_check_interval_min) ELSE u.next_ttn_check_at END,
            next_status_check_at = ${NOW} + make_interval(mins => s.status_check_interval_min)
       FROM cand, supplies s
      WHERE u.id = cand.id AND s.id = u.supplier_id
-    RETURNING u.id, u.supplier_order_id`;
+    RETURNING u.id, u.supplier_order_id,u.check_token,u.placed_at`;
 }
 
 export type SupplierRunResult = {
@@ -87,18 +94,33 @@ async function recordError(supplier: { id: number; name: string | null }, err: S
 }
 
 async function recordOk(supplierId: number) {
-  await prisma.supplier.update({ where: { id: supplierId }, data: { apiLastOkAt: new Date(), apiLastError: null, apiLastErrorAt: null } });
+  await prisma.supplier.update({
+    where: { id: supplierId },
+    data: { apiLastOkAt: new Date(), apiLastError: null, apiLastErrorAt: null }
+  });
   await tickets.resolveByKey(`supplier:${supplierId}:api`);
 }
 
 /** Проверить заказы одного поставщика через его API */
-export async function runSupplier(supplierId: number, opts: { force?: boolean } = {}): Promise<SupplierRunResult> {
-  const result: SupplierRunResult = { supplierId, checked: 0, ttn: 0, statusChanged: 0, canceled: 0, notFound: [], badIds: [] };
+export async function runSupplier(
+  supplierId: number,
+  opts: { force?: boolean; orderId?: number } = {}
+): Promise<SupplierRunResult> {
+  const result: SupplierRunResult = {
+    supplierId,
+    checked: 0,
+    ttn: 0,
+    statusChanged: 0,
+    canceled: 0,
+    notFound: [],
+    badIds: []
+  };
   const supplier = await prisma.supplier.findUnique({
     where: { id: supplierId },
     select: { id: true, name: true, apiProvider: true, apiToken: true, apiMonitor: true }
   });
-  if (!supplier?.apiMonitor || !supplier.apiToken) return { ...result, error: 'Мониторинг через API выключен или нет токена' };
+  if (!supplier?.apiMonitor || !supplier.apiToken)
+    return { ...result, error: 'Мониторинг через API выключен или нет токена' };
   const adapter = getAdapter(supplier.apiProvider);
   if (!adapter) {
     const error = `Неизвестный адаптер API «${supplier.apiProvider ?? ''}»`;
@@ -109,23 +131,38 @@ export async function runSupplier(supplierId: number, opts: { force?: boolean } 
   const done: number[] = [];
 
   for (let i = 0; i < MAX_BATCHES; i++) {
-    const batch = await claimBatch(supplier.id, adapter.maxBatch, Boolean(opts.force), done);
+    const batch = await claimBatch(supplier.id, adapter.maxBatch, Boolean(opts.force), done, opts.orderId);
     if (!batch.length) break;
-    done.push(...batch.map(b => b.id));
-    const ok = await checkBatch(supplier, adapter, token, batch, result);
-    if (!ok) break;
+    done.push(...batch.map((b) => b.id));
+    const verified = new Set<number>();
+    try {
+      const ok = await checkBatch(supplier, adapter, token, batch, result, verified);
+      if (!ok || opts.orderId) break;
+    } finally {
+      // Не позволяем подтвердить предыдущее предложение после недостоверного ответа.
+      const unknown = batch.filter((row) => !verified.has(row.id)).map((row) => row.id);
+      const ids = unknown.length ? Prisma.sql`id IN (${Prisma.join(unknown)})` : Prisma.sql`FALSE`;
+      await prisma.$executeRaw`UPDATE orders SET check_token=NULL,check_locked_at=NULL,check_locked_by=NULL,
+          supplier_ttn_check_error=CASE WHEN ${ids} THEN 'Не получен ответ API по ТТН. Повторите проверку.' ELSE supplier_ttn_check_error END,
+          supplier_status_check_error=CASE WHEN ${ids} THEN 'Не получен ответ API по статусу.' ELSE supplier_status_check_error END
+        WHERE id IN (${Prisma.join(batch.map((b) => b.id))}) AND check_token=${batch[0]!.check_token}`;
+    }
     if (batch.length < adapter.maxBatch) break;
   }
   return result;
 }
 
 /** Тикет: один номер у поставщика записан в нескольких заявках (статус и ТТН по нему не применяются) */
-async function duplicateIdTicket(supplier: { id: number; name: string | null }, supplierOrderId: string, orderIds: number[]) {
+async function duplicateIdTicket(
+  supplier: { id: number; name: string | null },
+  supplierOrderId: string,
+  orderIds: number[]
+) {
   const rows = await prisma.order.findMany({ where: { id: { in: orderIds } }, select: { id: true, originalId: true } });
   await tickets.raise({
     title: `Один номер у поставщика «${supplier.name ?? supplier.id}» в нескольких заявках: ${supplierOrderId}`,
     message:
-      `Номер ${supplierOrderId} записан в заявках CRM ${rows.map(r => `#${r.originalId}`).join(', ')}. ` +
+      `Номер ${supplierOrderId} записан в заявках CRM ${rows.map((r) => `#${r.originalId}`).join(', ')}. ` +
       'Статус и ТТН по нему не применяются, пока номер не исправят: у каждой заявки должен быть свой заказ у поставщика.',
     source: 'BACKEND',
     severity: 'HIGH',
@@ -139,7 +176,8 @@ async function checkBatch(
   adapter: SupplierApiAdapter,
   token: string,
   batch: Claimed[],
-  result: SupplierRunResult
+  result: SupplierRunResult,
+  verified: Set<number>
 ) {
   // Номер у поставщика -> наши задания (номер мог прочитаться по-разному: «№ 123» и «123» - один заказ)
   const byId = new Map<string, number[]>();
@@ -183,7 +221,14 @@ async function checkBatch(
   }
   await recordOk(supplier.id);
 
+  const counts = new Map<string, number>();
   for (const state of fetched.orders) {
+    const key = adapter.normalizeId(state.id) ?? state.id;
+    counts.set(key, (counts.get(key) ?? 0) + 1);
+  }
+  for (const state of fetched.orders) {
+    const key = adapter.normalizeId(state.id) ?? state.id;
+    if (counts.get(key) !== 1 || fetched.notFound.includes(key)) continue;
     const ids = byId.get(state.id) ?? byId.get(adapter.normalizeId(state.id) ?? '') ?? [];
     // Один номер у поставщика у нескольких заявок - ответ не наш однозначно: ничего не применяем, тикет
     if (ids.length > 1) {
@@ -191,13 +236,24 @@ async function checkBatch(
       continue;
     }
     for (const orderId of ids) {
+      const claimed = batch.find((b) => b.id === orderId);
+      if (!claimed) continue;
       const order = await prisma.order.findUnique({
-        where: { id: orderId },
+        where: {
+          id: orderId,
+          supplierId: supplier.id,
+          checkToken: claimed.check_token,
+          placedAt: claimed.placed_at,
+          supplierOrderId: claimed.supplier_order_id,
+          supplierCanceledAt: null,
+          NOT: { cancellation: { state: { in: ['PENDING', 'CLAIMED', 'AUTHORIZED'] } } }
+        },
         select: {
           id: true,
           originalId: true,
           supplierId: true,
           supplierStatus: true,
+          deliveryNumber: true,
           supplierStatusCode: true,
           taskStatus: true,
           placedAt: true,
@@ -214,6 +270,7 @@ async function checkBatch(
         state.statusHints,
         state.status ?? undefined
       );
+      verified.add(orderId);
       if (applied.includes('ttn')) result.ttn++;
       if (applied.includes('status')) result.statusChanged++;
       if (applied.includes('canceled')) result.canceled++;
@@ -222,7 +279,10 @@ async function checkBatch(
   for (const id of fetched.notFound) {
     result.notFound.push(id);
     for (const orderId of byId.get(id) ?? []) {
-      const order = await prisma.order.findUnique({ where: { id: orderId }, select: { originalId: true, supplierOrderId: true } });
+      const order = await prisma.order.findUnique({
+        where: { id: orderId },
+        select: { originalId: true, supplierOrderId: true }
+      });
       await tickets.raise({
         title: `Заказ не найден в API поставщика «${supplier.name ?? supplier.id}» (CRM #${order?.originalId ?? orderId})`,
         message: `Номер у поставщика «${order?.supplierOrderId ?? id}» API не знает (нет такого или он другого аккаунта). Проверьте номер заказа у поставщика в задании - статус и ТТН по нему не придут.`,
@@ -255,7 +315,10 @@ export async function runAll() {
 
 /** Проверка подключения: запрос одного номера (последний известный заказ или заведомо чужой) */
 export async function testConnection(supplierId: number) {
-  const supplier = await prisma.supplier.findUnique({ where: { id: supplierId }, select: { id: true, apiProvider: true, apiToken: true } });
+  const supplier = await prisma.supplier.findUnique({
+    where: { id: supplierId },
+    select: { id: true, apiProvider: true, apiToken: true }
+  });
   const adapter = getAdapter(supplier?.apiProvider);
   if (!supplier || !adapter) return { ok: false, error: 'Не выбран адаптер API' };
   if (!supplier.apiToken) return { ok: false, error: 'Не задан токен API' };
@@ -269,10 +332,18 @@ export async function testConnection(supplierId: number) {
     const r = await adapter.fetchOrders(decrypt(supplier.apiToken), [sampleId]);
     await recordOk(supplierId);
     const o = r.orders[0];
-    return { ok: true, sampleId, sample: o ? { status: o.status, ttn: o.ttn } : null, notFound: r.notFound.includes(sampleId) };
+    return {
+      ok: true,
+      sampleId,
+      sample: o ? { status: o.status, ttn: o.ttn } : null,
+      notFound: r.notFound.includes(sampleId)
+    };
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);
-    await prisma.supplier.update({ where: { id: supplierId }, data: { apiLastError: message.slice(0, 500), apiLastErrorAt: new Date() } });
+    await prisma.supplier.update({
+      where: { id: supplierId },
+      data: { apiLastError: message.slice(0, 500), apiLastErrorAt: new Date() }
+    });
     return { ok: false, error: message };
   }
 }
@@ -284,10 +355,10 @@ let stopped = true;
 async function tick() {
   try {
     const results = await runAll();
-    const busy = results.filter(r => r.checked || r.error);
+    const busy = results.filter((r) => r.checked || r.error);
     if (busy.length) {
       console.log(
-        `[api-monitor] ${busy.map(r => `#${r.supplierId}: проверено ${r.checked}, ТТН ${r.ttn}, статусов ${r.statusChanged}${r.error ? `, ошибка: ${r.error}` : ''}`).join('; ')}`
+        `[api-monitor] ${busy.map((r) => `#${r.supplierId}: проверено ${r.checked}, ТТН ${r.ttn}, статусов ${r.statusChanged}${r.error ? `, ошибка: ${r.error}` : ''}`).join('; ')}`
       );
     }
   } catch (err) {

@@ -1,3 +1,4 @@
+import { observeNumber } from './supplier-review';
 import { supplierSent } from '@/modules/crm/order-status';
 import crypto from 'node:crypto';
 import { normalizeTtn } from './ttn-format';
@@ -32,7 +33,11 @@ export type CheckResultDto = {
   checkToken: string;
   success: boolean;
   // Прочитанные поля: supplierStatus (STATUS), ttnNumber (+ carrier) - TTN. Шаблон статуса может прочитать и ТТН
-  fields?: { supplierStatus?: string; ttnNumber?: string; carrier?: 'novaposhta' | 'ukrposhta' | 'meest' | 'rozetka_delivery' };
+  fields?: {
+    supplierStatus?: string;
+    ttnNumber?: string;
+    carrier?: 'novaposhta' | 'ukrposhta' | 'meest' | 'rozetka_delivery';
+  };
   error?: string;
   screenshotKey?: string;
 };
@@ -46,16 +51,19 @@ function lockOwner(auth: AuthContext | undefined) {
 export const NOW = Prisma.sql`(now() AT TIME ZONE 'UTC')`;
 /** У поставщика включён мониторинг через API (s - supplies) */
 export const API_MONITOR_ON = Prisma.sql`(s.api_monitor AND s.api_provider IS NOT NULL AND s.api_token IS NOT NULL)`;
+const MANUAL_ALLOWED = Prisma.sql`o.placed_at IS NOT NULL AND o.task_status IN ('WAITING_TTN','TTN_RECEIVED','COMPLETED','FAILED')`;
+const TRACKING = Prisma.sql`NOT o.status_monitor_done AND o.placed_at > ${NOW} - make_interval(days => s.status_check_days)`;
 const TTN_DUE = Prisma.sql`(
-  o.task_status = 'WAITING_TTN'::task_status
-  AND COALESCE(o.next_ttn_check_at, o.placed_at) <= ${NOW}
+  ((o.manual_ttn_check AND ${MANUAL_ALLOWED}) OR
+   ((o.task_status = 'WAITING_TTN' OR
+      (o.task_status IN ('COMPLETED','TTN_RECEIVED') AND o.delivery_number IS NOT NULL AND ${TRACKING}))
+      AND COALESCE(o.next_ttn_check_at, o.placed_at) <= ${NOW}))
   AND EXISTS (SELECT 1 FROM suppliers_templates t WHERE t.supplier_id = o.supplier_id AND t.kind = 'TTN'::template_kind AND t.is_active)
 )`;
 const STATUS_DUE = Prisma.sql`(
-  o.task_status IN ('WAITING_TTN'::task_status, 'TTN_RECEIVED'::task_status, 'COMPLETED'::task_status)
-  AND NOT o.status_monitor_done
-  AND o.placed_at > ${NOW} - make_interval(days => s.status_check_days)
-  AND COALESCE(o.next_status_check_at, o.placed_at) <= ${NOW}
+  ((o.manual_status_check AND ${MANUAL_ALLOWED}) OR
+   (o.task_status IN ('WAITING_TTN','TTN_RECEIVED','COMPLETED')
+      AND ${TRACKING} AND COALESCE(o.next_status_check_at, o.placed_at) <= ${NOW}))
   AND EXISTS (SELECT 1 FROM suppliers_templates t WHERE t.supplier_id = o.supplier_id AND t.kind = 'STATUS'::template_kind AND t.is_active)
 )`;
 
@@ -67,10 +75,13 @@ const STATUS_DUE = Prisma.sql`(
 export async function claim(dto: CheckClaimDto, auth: AuthContext | undefined) {
   const token = crypto.randomUUID();
   const supplierFilter = dto.supplierId ? Prisma.sql`AND o.supplier_id = ${dto.supplierId}` : Prisma.empty;
-  const due =
-    dto.kind === 'TTN' ? TTN_DUE : dto.kind === 'STATUS' ? STATUS_DUE : Prisma.sql`(${TTN_DUE} OR ${STATUS_DUE})`;
+  const due = dto.kind === 'TTN' ? TTN_DUE : dto.kind === 'STATUS' ? STATUS_DUE : Prisma.sql`(${TTN_DUE} OR ${STATUS_DUE})`;
   const kindExpr =
-    dto.kind === 'STATUS' ? Prisma.sql`'STATUS'` : dto.kind === 'TTN' ? Prisma.sql`'TTN'` : Prisma.sql`CASE WHEN ${TTN_DUE} THEN 'TTN' ELSE 'STATUS' END`;
+    dto.kind === 'STATUS'
+      ? Prisma.sql`'STATUS'`
+      : dto.kind === 'TTN'
+        ? Prisma.sql`'TTN'`
+        : Prisma.sql`CASE WHEN o.manual_status_check AND NOT o.manual_ttn_check AND ${STATUS_DUE} THEN 'STATUS' WHEN ${TTN_DUE} THEN 'TTN' ELSE 'STATUS' END`;
 
   const rows = await prisma.$queryRaw<Array<{ id: number; kind: TemplateKind }>>`
     WITH cand AS (
@@ -85,7 +96,7 @@ export async function claim(dto: CheckClaimDto, auth: AuthContext | undefined) {
          AND (o.check_token IS NULL OR o.check_locked_at < ${NOW} - make_interval(mins => ${env.TASK_LOCK_TIMEOUT_MIN}))
          AND ${due}
          ${supplierFilter}
-       ORDER BY (${kindExpr}) = 'TTN' DESC, o.placed_at ASC
+       ORDER BY (o.manual_ttn_check OR o.manual_status_check) DESC, (${kindExpr}) = 'TTN' DESC, o.placed_at ASC
        LIMIT 1
        FOR UPDATE OF o SKIP LOCKED
     )
@@ -94,7 +105,7 @@ export async function claim(dto: CheckClaimDto, auth: AuthContext | undefined) {
            check_token = ${token},
            check_locked_at = ${NOW},
            check_locked_by = ${lockOwner(auth)},
-           next_ttn_check_at = CASE WHEN cand.kind = 'TTN' THEN ${NOW} + make_interval(mins => s.ttn_check_interval_min) ELSE u.next_ttn_check_at END,
+           next_ttn_check_at = CASE WHEN cand.kind = 'TTN' THEN ${NOW} + make_interval(mins => CASE WHEN u.task_status='WAITING_TTN' THEN s.ttn_check_interval_min ELSE s.status_check_interval_min END) ELSE u.next_ttn_check_at END,
            next_status_check_at = CASE WHEN cand.kind = 'STATUS' THEN ${NOW} + make_interval(mins => s.status_check_interval_min) ELSE u.next_status_check_at END
       FROM cand, supplies s
      WHERE u.id = cand.id AND s.id = u.supplier_id
@@ -118,6 +129,7 @@ export async function report(orderId: number, dto: CheckResultDto) {
       originalId: true,
       supplierId: true,
       checkKind: true,
+      deliveryNumber: true,
       checkToken: true,
       supplierStatus: true,
       supplierStatusCode: true,
@@ -128,31 +140,52 @@ export async function report(orderId: number, dto: CheckResultDto) {
     }
   });
   if (!before) throw HttpError.notFound('Order not found');
+  if (before.checkToken !== dto.checkToken || (before.checkKind !== 'STATUS' && before.checkKind !== 'TTN'))
+    throw HttpError.conflict('Проверка уже закрыта или устарела.');
+  const finishing = crypto.randomUUID();
   // Атомарно закрываем проверку: отчитаться может только тот, кто её взял
   const { count } = await prisma.order.updateMany({
     where: { id: orderId, checkToken: dto.checkToken },
-    data: { checkToken: null, checkKind: null, checkLockedAt: null, checkLockedBy: null }
+    data: { checkToken: finishing }
   });
   if (!count) throw HttpError.conflict('Проверка уже закрыта или взята другим исполнителем (checkToken не совпал)');
-  const kind = before.checkKind ?? 'STATUS';
-  await attachScreenshots(orderId, [dto.screenshotKey]);
+  const kind = before.checkKind;
+  try {
+    await attachScreenshots(orderId, [dto.screenshotKey]);
 
-  if (!dto.success) {
-    await tickets.raise({
-      title: `Не удалась проверка ${kind === 'TTN' ? 'ТТН' : 'статуса'} у поставщика «${before.supplier?.name ?? before.supplierId}»`,
-      message: `Заказ CRM #${before.originalId}: ${dto.error ?? 'без описания'}. Проверьте шаблон «${kind === 'TTN' ? 'Ожидание ТТН' : 'Статус заказа'}».`,
-      source: 'BAS',
-      severity: 'MEDIUM',
-      orderId,
-      // Один открытый тикет на поставщика и вид проверки - чтобы сломанный шаблон не засыпал тикетами
-      dedupeKey: `supplier:${before.supplierId}:check:${kind}`,
-      screenshots: dto.screenshotKey ? [{ storageKey: dto.screenshotKey }] : undefined
+    if (!dto.success) {
+      const error = (dto.error || 'Проверка не удалась').slice(0, 500);
+      await prisma.order.updateMany({
+        where: { id: orderId, checkToken: finishing },
+        data: kind === 'TTN' ? { supplierTtnCheckError: error } : { supplierStatusCheckError: error }
+      });
+      await tickets.raise({
+        title: `Не удалась проверка ${kind === 'TTN' ? 'ТТН' : 'статуса'} у поставщика «${before.supplier?.name ?? before.supplierId}»`,
+        message: `Заказ CRM #${before.originalId}: ${dto.error ?? 'без описания'}. Проверьте шаблон «${kind === 'TTN' ? 'Ожидание ТТН' : 'Статус заказа'}».`,
+        source: 'BAS',
+        severity: 'MEDIUM',
+        orderId,
+        // Один открытый тикет на поставщика и вид проверки - чтобы сломанный шаблон не засыпал тикетами
+        dedupeKey: `supplier:${before.supplierId}:check:${kind}`,
+        screenshots: dto.screenshotKey ? [{ storageKey: dto.screenshotKey }] : undefined
+      });
+      return { orderId, kind, applied: [] as string[] };
+    }
+
+    const applied = await applyFields(before, dto.fields ?? {}, undefined, undefined, kind);
+    return { orderId, kind, applied };
+  } finally {
+    await prisma.order.updateMany({
+      where: { id: orderId, checkToken: finishing },
+      data: {
+        checkToken: null,
+        checkKind: null,
+        checkLockedAt: null,
+        checkLockedBy: null,
+        ...(kind === 'TTN' ? { manualTtnCheck: false } : { manualStatusCheck: false })
+      }
     });
-    return { orderId, kind, applied: [] as string[] };
   }
-
-  const applied = await applyFields(before, dto.fields ?? {});
-  return { orderId, kind, applied };
 }
 
 type CheckedOrder = {
@@ -162,6 +195,7 @@ type CheckedOrder = {
   supplierStatus: string | null;
   supplierStatusCode: string | null;
   taskStatus: string;
+  deliveryNumber: string | null;
   /** Попытка оформления, к которой относится проверка: ТТН запишется, только если она не сменилась */
   placedAt: Date | null;
   supplierOrderId: string | null;
@@ -178,16 +212,19 @@ export async function applyFields(
   fields: NonNullable<CheckResultDto['fields']>,
   statusHints?: supplierStatuses.StatusHints,
   /** Подпись статуса из API - название нового статуса (fields.supplierStatus тогда - код API) */
-  statusLabel?: string
+  statusLabel?: string,
+  kind: 'STATUS' | 'TTN' | 'API' = 'API'
 ) {
   const applied: string[] = [];
   // Текст вместо номера («Не готова», «Очікує») - ТТН ещё нет, задание ждёт дальше
   const ttn = normalizeTtn(fields.ttnNumber);
-  if (ttn && order.taskStatus === 'WAITING_TTN') {
+  if (ttn && order.taskStatus === 'WAITING_TTN' && (!order.deliveryNumber || normalizeTtn(order.deliveryNumber) === ttn)) {
     try {
       await orders.setTtn(order.id, { deliveryNumber: ttn, carrier: fields.carrier }, undefined, {
         placedAt: order.placedAt,
-        supplierOrderId: order.supplierOrderId
+        supplierOrderId: order.supplierOrderId,
+        deliveryNumber: order.deliveryNumber,
+        supplierId: order.supplierId
       });
       applied.push('ttn');
     } catch (err) {
@@ -196,7 +233,21 @@ export async function applyFields(
     }
   }
   const status = fields.supplierStatus?.trim();
+  if (!status && kind !== 'TTN') {
+    await prisma.order.updateMany({
+      where: {
+        id: order.id,
+        supplierId: order.supplierId,
+        placedAt: order.placedAt,
+        supplierOrderId: order.supplierOrderId
+      },
+      data: { supplierStatusCheckError: 'Поставщик не вернул статус заказа.' }
+    });
+  }
   if (status && order.supplierId) applied.push(...(await applyStatus(order, status, statusHints, statusLabel)));
+  if (kind !== 'STATUS' || fields.ttnNumber !== undefined) {
+    if (await observeNumber(order, ttn, fields.carrier, !!status, kind === 'TTN')) applied.push('ttn-review');
+  }
   return applied;
 }
 
@@ -207,15 +258,25 @@ async function applyStatus(order: CheckedOrder, raw: string, hints?: supplierSta
   const changed = order.supplierStatusCode !== row.key;
   const now = new Date();
   const updated = await prisma.order.updateMany({
-    where: { id: order.id, supplierCanceledAt: null, supplierOrderId: order.supplierOrderId, placedAt: order.placedAt,
-      NOT: { cancellation: { state: { in: ['PENDING','CLAIMED','AUTHORIZED'] } } } },
+    where: {
+      id: order.id,
+      supplierId: order.supplierId,
+      taskStatus: { in: ['WAITING_TTN', 'TTN_RECEIVED', 'COMPLETED', 'FAILED'] },
+      supplierCanceledAt: null,
+      supplierOrderId: order.supplierOrderId,
+      placedAt: order.placedAt,
+      NOT: { cancellation: { state: { in: ['PENDING', 'CLAIMED', 'AUTHORIZED'] } } }
+    },
     data: {
       supplierStatus: row.name,
+      supplierStatusCheckedAt: now,
+      supplierStatusCheckError: null,
       supplierStatusCode: row.key,
       ...(changed && { supplierStatusAt: now }),
       ...(changed && supplierSent(row.key) && { shipmentConfirmedAt: now }),
       // Отмена и конечный статус - дальше не проверяем
-      ...((row.isCancel || row.isFinal) && { statusMonitorDone: true }),
+      statusMonitorDone: row.isCancel || row.isFinal,
+      ...(row.isCancel && { manualStatusCheck: false, manualTtnCheck: false }),
       ...(row.isCancel && changed && { supplierCanceledAt: now })
     }
   });

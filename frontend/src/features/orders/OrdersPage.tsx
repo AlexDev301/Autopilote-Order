@@ -71,6 +71,7 @@ const fields = [
 ] as const;
 const statusOptions = [
   ...TASK_STATUSES.map(s => ({ value: s, label: TASK_STATUS[s].label })),
+  { value: 'TTN_CHANGED', label: 'ТТН изменена' },
   { value: 'REFUSED', label: 'Отказ покупателя' },
   { value: 'WAITING_TOP_UP', label: 'Ожидание пополнения' }
 ];
@@ -176,16 +177,22 @@ export default function OrdersPage() {
     });
   };
 
+  // Один и тот же фильтр в строке и в дополнительных настройках.
+  // Вместе с обычными статусами оставляем только их заказы со сменой ТТН.
+  const statusValues = [...(query.taskStatus ?? []), ...(query.ttnChange === 'ANY' ? ['TTN_CHANGED'] : [])];
   const statusFilter = (
     <MultiSelect
       label="Статус"
-      placeholder={query.taskStatus?.length ? undefined : 'Все'}
+      placeholder={statusValues.length ? undefined : 'Все'}
       data={statusOptions}
       searchable
       styles={{ inputField: { minWidth: 14 }, pill: { flex: '0 0 auto' } }}
-      value={query.taskStatus ?? []}
-      onChange={v => url.set({ taskStatus: v.join(',') })}
-      clearable={(query.taskStatus?.length ?? 0) > 1}
+      value={statusValues}
+      onChange={values => url.set({
+        taskStatus: values.filter(v => v !== 'TTN_CHANGED').join(','),
+        ttnChange: values.includes('TTN_CHANGED') ? 'ANY' : query.ttnChange === 'ANY' ? null : query.ttnChange
+      })}
+      clearable={statusValues.length > 1}
       w="100%"
     />
   );
@@ -264,11 +271,14 @@ export default function OrdersPage() {
         description="Заявки из CRM, которые сервис оформляет у поставщиков"
         icon={IconListCheck}
         actions={
-          <Tooltip label="Обновить список заданий">
-            <ActionIcon variant="default" size="lg" onClick={() => void orders.refetch()} loading={orders.isFetching}>
-              <IconRefresh size={18} />
-            </ActionIcon>
-          </Tooltip>
+          <>
+            {bulk.toggleMode}
+            <Tooltip label="Обновить список заданий">
+              <ActionIcon variant="default" size="lg" onClick={() => void orders.refetch()} loading={orders.isFetching}>
+                <IconRefresh size={18} />
+              </ActionIcon>
+            </Tooltip>
+          </>
         }
       />
 
@@ -287,7 +297,7 @@ export default function OrdersPage() {
             style={{ flex: '1.35 1 0', minWidth: 0 }}
           />
           {width >= 445 && (
-            <div style={{ flex: query.taskStatus?.length ? '0 0 238px' : '1 1 0', minWidth: 0 }}>{statusFilter}</div>
+            <div style={{ flex: statusValues.length ? '0 0 238px' : '1 1 0', minWidth: 0 }}>{statusFilter}</div>
           )}
           {width >= 620 && <div style={{ flex: '1 1 0', minWidth: 0 }}>{supplierFilter}</div>}
           {width >= 825 && <div style={{ flex: '1.3 1 0', minWidth: 0 }}>{supplierStatusFilter}</div>}
@@ -425,10 +435,13 @@ export default function OrdersPage() {
             paginationText={({ from, to, totalRecords }) => `${from}-${to} из ${totalRecords}`}
             noRecordsText="Заданий не найдено"
             loadingText="Загрузка…"
-            onRowClick={({ record }) => navigate(`/orders/${record.id}`)}
-            rowStyle={() => ({ cursor: 'pointer' })}
+            onRowClick={({ record }) => bulk.active ? bulk.toggleRow(record) : navigate(`/orders/${record.id}`)}
+            rowStyle={record => ({
+              cursor: 'pointer',
+              backgroundColor: bulk.isSelected(record) ? 'var(--mantine-primary-color-light)' : undefined
+            })}
             columns={[
-              bulk.column,
+              ...(bulk.active ? [bulk.column] : []),
               {
                 accessor: 'originalId',
                 title: 'Заявка CRM',

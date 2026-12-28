@@ -39,7 +39,7 @@ import { useQuery } from '@tanstack/react-query';
 import { modals } from '@mantine/modals';
 import { Link, useParams } from 'react-router';
 
-import { CrmLabel, RefusalBadge, ManualMenu, OrderStatusNotice } from './OrderStatus';
+import { RefusalBadge, ManualMenu, OrderStatusNotice } from './OrderStatus';
 import { qk } from '@/api/query-keys';
 import { blackboxApi, ordersApi, productLookupApi } from '@/api/services';
 import type { Order } from '@/api/types';
@@ -142,7 +142,6 @@ function OrderView({ order }: { order: Order }) {
               <EnumBadge value={order.buyerRisk} map={BUYER_RISK} size="lg" />
             )}
           </Group>
-          <Group mt={5} gap="xs"><Text c="dimmed" size="sm">SalesDrive</Text><CrmLabel order={order} /></Group>
           <Text c="dimmed" size="sm" mt={4}>
             {order.refusedAt || order.crmRefusal ? 'Отказ покупателя' : order.balanceWait ? 'Задание в очереди, попытки не расходуются' : status.hint} · обновлено {formatRelative(order.updatedAt)}
           </Text>

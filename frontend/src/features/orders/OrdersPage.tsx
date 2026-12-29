@@ -3,6 +3,7 @@ import {
   Badge,
   Button,
   Card,
+  Center,
   Drawer,
   Group,
   Indicator,
@@ -597,21 +598,24 @@ export default function OrdersPage() {
               {
                 accessor: 'screenshotCount',
                 title: (
-                  <Tooltip label="Скриншоты исполнителя по заданию" withArrow>
-                    <IconCamera size={16} aria-label="Скриншоты" />
-                  </Tooltip>
+                  <Center>
+                    <Tooltip label="Скриншоты исполнителя по заданию" withArrow>
+                      <IconCamera size={16} aria-label="Скриншоты" />
+                    </Tooltip>
+                  </Center>
                 ),
                 textAlign: 'center',
-                render: o =>
-                  o.screenshotCount > 0 ? (
-                    <Badge size="sm" variant="light" color="gray" className="tabular-nums">
-                      {o.screenshotCount}
-                    </Badge>
-                  ) : (
-                    <Text size="sm" c="dimmed">
-                      -
-                    </Text>
-                  )
+                render: o => (
+                  <Center>
+                    {o.screenshotCount > 0 ? (
+                      <Badge size="md" color="gray" miw={28} w="max-content" px={6} className="tabular-nums" style={{ flexShrink: 0 }}>
+                        {o.screenshotCount}
+                      </Badge>
+                    ) : (
+                      <Text size="sm" c="dimmed">-</Text>
+                    )}
+                  </Center>
+                )
               },
               {
                 accessor: 'deliveryNumber',

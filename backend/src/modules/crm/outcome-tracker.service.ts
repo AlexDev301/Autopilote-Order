@@ -66,7 +66,7 @@ export async function runTracker(opts: { manual?: boolean } = {}) {
     for (let page = 1; page <= MAX_PAGES; page++) {
       const res = await sd.listOrders(
         { page, limit: env.SALESDRIVE_PAGE_LIMIT, filter: { statusId: statusIds, updateAt: { from: toCrmTime(from, env.SALESDRIVE_TIMEZONE) } } },
-        opts
+        { ...opts, operation: 'outcomes' }
       );
       const rows = res.data as Array<{ id?: unknown; statusId?: unknown }>;
       result.checked += rows.length;

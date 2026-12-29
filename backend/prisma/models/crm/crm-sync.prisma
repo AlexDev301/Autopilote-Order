@@ -36,6 +36,12 @@ model CrmRequestLog {
   id         Int      @id @default(autoincrement())
   provider   String
   endpoint   String
+  operation  String?
+  manual     Boolean?
+  crmId      String?  @map("crm_id")
+  requestPage Int?    @map("request_page")
+  attempt    Int?
+  outcome    String?
   statusCode Int?     @map("status_code")
   durationMs Int?     @map("duration_ms")
   createdAt  DateTime @default(now()) @map("created_at")

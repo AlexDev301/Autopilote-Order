@@ -92,6 +92,6 @@ export function parseSites(meta: unknown, fieldName = field) {
 export async function previewSites() {
   if (!sd.isConfigured()) throw HttpError.serviceUnavailable('Не задан SALESDRIVE_API_KEY');
   assertManualAllowed('sites');
-  const response = await sd.listOrders({ page: 1, limit: 1 }, { manual: true, noWait: true });
+  const response = await sd.listOrders({ page: 1, limit: 1 }, { manual: true, noWait: true, operation: 'sites' });
   return { field, sites: parseSites(response.meta) };
 }

@@ -28,7 +28,7 @@ async function decision(id: string): Promise<Decision> {
   try {
     const res = await sd.listOrders(
       { page: 1, limit: 5, filter: { id: { from: id, to: id } } },
-      { noWait: true, timeoutMs: 10000 }
+      { noWait: true, timeoutMs: 10000, operation: 'preflight' }
     );
     const rows = (res.data as Array<{ id?: unknown; statusId?: unknown; rejectionReasonId?: unknown }>)
       .filter(row => row && String(row.id) === id);

@@ -1,3 +1,4 @@
+import { safeId } from '@/modules/crm/salesdrive/request-info';
 import { env } from '@/config/env';
 import { prisma } from '@/lib/prisma';
 import { isS3Configured } from '@/lib/s3';
@@ -62,7 +63,8 @@ function npMarkingUrl(ttn: string, account: 1 | 2) {
 
 // Оба адреса НП входят в одну попытку. Меняем только стандартный путь SalesDrive,
 // не затрагивая другие службы, внешние сайты и произвольные шаблоны.
-export async function downloadTtnPdf(ttn: string, template?: string): Promise<Buffer> {
+type PdfContext = { crmId: string; manual: boolean; attempt: number };
+export async function downloadTtnPdf(ttn: string, template?: string, ctx?: PdfContext): Promise<Buffer> {
   const configured = ttnPdfUrl(ttn, template);
   const primary = npMarkingUrl(ttn, 2);
   const fallback = npMarkingUrl(ttn, 1);
@@ -72,14 +74,14 @@ export async function downloadTtnPdf(ttn: string, template?: string): Promise<Bu
   candidate.hash = '';
   if (!candidate.pathname.endsWith('/')) candidate.pathname += '/';
   if (candidate.href !== new URL(primary).href && candidate.href !== new URL(fallback).href) {
-    return downloadPdfAt(configured);
+    return downloadPdfAt(configured, ctx, 'pdf');
   }
 
   try {
-    return await downloadPdfAt(primary, true);
+    return await downloadPdfAt(primary, ctx, 'pdf2');
   } catch (first) {
     try {
-      return await downloadPdfAt(fallback, true);
+      return await downloadPdfAt(fallback, ctx, 'pdf1');
     } catch (second) {
       const reason = (e: unknown) => (e instanceof Error ? e.message : String(e)).slice(0, 440);
       throw new Error(`Новая почта /2/ — ${reason(first)}. /1/ — ${reason(second)}`);
@@ -87,7 +89,27 @@ export async function downloadTtnPdf(ttn: string, template?: string): Promise<Bu
   }
 }
 
-async function downloadPdfAt(url: string, npMarking = false): Promise<Buffer> {
+// Печатные формы идут отдельным каналом и не занимают слот API.
+async function downloadPdfAt(url: string, ctx: PdfContext | undefined, operation: 'pdf'|'pdf1'|'pdf2') {
+  const started = new Date();
+  const info: {statusCode: number|null} = {statusCode:null};
+  let outcome = 'error';
+  try {
+    const file = await readPdf(url, operation !== 'pdf', info);
+    outcome = 'ok';
+    return file;
+  } finally {
+    if (ctx && new URL(url).origin === new URL(env.SALESDRIVE_URL).origin) {
+      await prisma.crmRequestLog.create({ data: {
+        provider:'salesdrive_pdf', endpoint:'print-marking', operation, crmId:safeId(ctx.crmId),
+        manual:ctx.manual, attempt:ctx.attempt, createdAt:started, statusCode:info.statusCode,
+        durationMs:Date.now()-started.getTime(), outcome
+      }}).catch(() => console.warn('[crm] Не удалось записать в журнал запрос PDF'));
+    }
+  }
+}
+
+async function readPdf(url: string, npMarking: boolean, info: {statusCode:number|null}): Promise<Buffer> {
   const deadline = npMarking ? AbortSignal.timeout(30_000) : undefined;
   const allowedOrigin = new URL(env.SALESDRIVE_URL).origin;
   // Ключ API - только на адрес SalesDrive: ссылка способа доставки может вести на другой сайт
@@ -108,6 +130,7 @@ async function downloadPdfAt(url: string, npMarking = false): Promise<Buffer> {
       redirect: apiKey ? 'manual' : 'follow',
       signal: deadline ?? AbortSignal.timeout(30_000)
     });
+    info.statusCode = res.status;
     if (!apiKey || res.status < 300 || res.status >= 400) break;
     await res.body?.cancel().catch(() => undefined);
     const location = res.headers.get('location');
@@ -217,7 +240,9 @@ export async function fetchForOrder(orderId: number, opts: { force?: boolean } =
 
   const ttn = order.deliveryNumber;
   try {
-    const pdf = await downloadTtnPdf(ttn, template);
+    const pdf = await downloadTtnPdf(ttn, template, {
+      crmId:order.originalId, manual:Boolean(opts.force), attempt:order.ttnPdfAttempts+1
+    });
     const stored = await files.store({ buffer: pdf, originalName: `TTN-${ttn}.pdf`, kind: 'TTN' });
     // Если пока качали, ТТН у задания сменили - не привязываем чужой файл
     const { count } = await prisma.order.updateMany({

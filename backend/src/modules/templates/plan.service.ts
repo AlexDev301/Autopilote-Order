@@ -202,6 +202,10 @@ export async function buildPlan(orderId: number, auth?: AuthContext, opts: { kin
   // Данные контакта - из исходной заявки CRM (там ФИО раздельно)
   const contact = ((order.crmPayload as Record<string, unknown> | null)?.primaryContact ?? {}) as Record<string, unknown>;
   const [lastFromName, firstFromName, middleFromName] = (order.recipientName ?? '').split(/\s+/);
+  // Суммируем копейки. lineTotal уже включает количество и скидку, в том числе для бесплатных позиций.
+  const goodsCents = order.items.reduce((sum, item) => sum + (item.lineTotal != null
+    ? Math.round(Number(item.lineTotal) * 100)
+    : Math.round(Number(item.price) * 100) * item.quantity), 0);
   const payment = order.paymentAmount ? Number(order.paymentAmount) : null;
   const prepay = order.prepaymentAmount ? Number(order.prepaymentAmount) : 0;
 
@@ -290,6 +294,8 @@ export async function buildPlan(orderId: number, auth?: AuthContext, opts: { kin
     'order.supplierOrderId': order.supplierOrderId,
     'order.comment': order.comment,
     'order.supplierComment': order.supplierComment ?? null,
+    'order.itemsCount': String(order.items.length),
+    'order.itemsTotal': Number.isSafeInteger(goodsCents) && goodsCents > 0 ? (goodsCents / 100).toFixed(2) : null,
     'order.paymentAmount': payment !== null ? payment.toFixed(2) : null,
     'order.prepaymentAmount': prepay ? prepay.toFixed(2) : '0.00',
     'order.codAmount': payment !== null ? Math.max(0, payment - prepay).toFixed(2) : null,
@@ -478,6 +484,7 @@ export async function buildPlan(orderId: number, auth?: AuthContext, opts: { kin
       'item.basePrice': basePrice.toFixed(2),
       'item.discount': (item.discount !== null ? Number(item.discount) : 0).toFixed(2)
     };
+    ctx['item.skuXPath'] = novaposhta.xpathLiteral(ctx['item.sku']?.trim() || '');
     const query = t?.searchQueryTemplate ? render(t.searchQueryTemplate, ctx).trim() : ctx['item.sku'] || ctx['item.name'];
     ctx['search.query'] = query || null;
     ctx['search.url'] = t?.searchUrlTemplate

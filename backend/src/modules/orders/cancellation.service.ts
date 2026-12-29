@@ -140,7 +140,7 @@ async function permitted(j: SupplierCancellation, dto: Request) {
   const cfg = await settings.get('refusalMonitoring');
   if (!cfg.enabled || o.createdAt.getTime() < Date.now() - cfg.windowHours * 3600000) return false;
   const id = o.originalId;
-  const crm = await sd.listOrders({ page: 1, limit: 5, filter: { id: { from: id, to: id } } });
+  const crm = await sd.listOrders({ page: 1, limit: 5, filter: { id: { from: id, to: id } } }, { operation: 'cancellation' });
   const found = (crm.data as { id?: unknown; statusId?: unknown }[]).filter(r => String(r.id) === id);
   if (found.length !== 1 || !(await settings.refusalStatusIds()).includes(Number(found[0]?.statusId))) return false;
 

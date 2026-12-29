@@ -134,6 +134,8 @@ export const VALUE_SOURCES: Record<string, ValueSourceDef> = {
     label: 'Комментарий для поставщика из CRM (SALESDRIVE_FIELD_SUPPLIER_COMMENT). Заполнен - supplier.comment берёт его вместо вариантов и шаблона',
     scope: 'order'
   },
+  'order.itemsTotal': { label: 'Сумма товарных строк с учётом скидок, без доставки и вычета предоплаты', scope: 'order', example: '1650.00' },
+  'order.itemsCount': { label: 'Количество строк товаров в задании', scope: 'order', example: '2' },
   'order.paymentAmount': { label: 'Сумма заказа (options.format: int / comma)', scope: 'order', example: '1500.00' },
   'order.prepaymentAmount': { label: 'Предоплата (options.format: int / comma)', scope: 'order', example: '200.00' },
   'order.codAmount': { label: 'Наложенный платёж: сумма − предоплата (options.format: int / comma)', scope: 'order', example: '1300.00' },
@@ -155,6 +157,7 @@ export const VALUE_SOURCES: Record<string, ValueSourceDef> = {
     scope: 'item',
     example: 'Jam331'
   },
+  'item.skuXPath': { label: 'Артикул поставщика как литерал XPath со встроенными кавычками', scope: 'item' },
   'item.crmSku': { label: 'Товар: артикул как в CRM (без уточнения по базе товаров)', scope: 'item' },
   'item.model': { label: 'Товар: модель (из базы товаров, иначе из каталога)', scope: 'item' },
   'item.variant': { label: 'Товар: вариант (цвет, размер, комплектация)', scope: 'item' },
@@ -169,7 +172,7 @@ export const VALUE_SOURCES: Record<string, ValueSourceDef> = {
 };
 
 /** Денежные источники: формат задаётся options.format - int (1250), comma (1250,00); по умолчанию 1250.00 */
-export const MONEY_SOURCES = new Set(['item.price', 'item.total', 'item.basePrice', 'item.discount', 'order.paymentAmount', 'order.prepaymentAmount', 'order.codAmount']);
+export const MONEY_SOURCES = new Set(['item.price', 'item.total', 'item.basePrice', 'item.discount', 'order.itemsTotal', 'order.paymentAmount', 'order.prepaymentAmount', 'order.codAmount']);
 
 export const TEMPLATE_VAR_RE = /\{\{\s*([a-zA-Z]+\.[a-zA-Z][a-zA-Z0-9_]*)\s*\}\}/g;
 

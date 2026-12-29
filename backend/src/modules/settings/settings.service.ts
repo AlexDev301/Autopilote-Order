@@ -152,7 +152,9 @@ export const screenshotRotationSchema = z.object({
 
 export const orderViewSchema = z.object({ showTotals: z.boolean().default(false) });
 
+export const crmHistorySchema = z.object({ days: z.int().min(2).max(365).default(30) });
 export const SETTINGS = {
+  crmHistory: crmHistorySchema,
   orderView: orderViewSchema,
   refusalMonitoring: refusalMonitoringSchema,
   methodGroups: methodGroupsSchema,

@@ -24,6 +24,7 @@ import { useForm } from '@mantine/form';
 import { modals } from '@mantine/modals';
 import {
   IconCloudDownload,
+  IconHistory,
   IconDatabaseImport,
   IconDatabaseSearch,
   IconInbox,
@@ -57,6 +58,7 @@ import { useAuth } from '@/features/auth/auth-context';
 import { formatDateTime, formatRelative, orDash } from '@/lib/format';
 import { OUTBOX_STATUS, REFUSAL_STAGE } from '@/lib/labels';
 
+import { RequestHistory } from './RequestHistory';
 import { MarketDirectoryTab } from './MarketDirectory';
 import { SitesTab } from './SitesTab';
 import { ProductLookupTab } from './ProductLookupTab';
@@ -76,6 +78,9 @@ export default function CrmPage() {
           <Tabs.Tab value="sync" leftSection={<IconCloudDownload size={16} />}>
             Синхронизация
           </Tabs.Tab>
+          {hasRole('ADMIN') && (
+            <Tabs.Tab value="requests" leftSection={<IconHistory size={16} />}>Журнал запросов</Tabs.Tab>
+          )}
           <Tabs.Tab value="outbox" leftSection={<IconSend size={16} />}>
             Запись в CRM
           </Tabs.Tab>
@@ -101,6 +106,7 @@ export default function CrmPage() {
         <Tabs.Panel value="sync">
           <SyncTab />
         </Tabs.Panel>
+        {hasRole('ADMIN') && <Tabs.Panel value="requests"><RequestHistory /></Tabs.Panel>}
         <Tabs.Panel value="outbox">
           <OutboxTab />
         </Tabs.Panel>

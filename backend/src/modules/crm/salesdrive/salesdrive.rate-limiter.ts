@@ -1,6 +1,8 @@
 import { env } from '@/config/env';
 import { prisma } from '@/lib/prisma';
 
+import { safeId, type RequestInfo } from './request-info';
+import * as settings from '@/modules/settings/settings.service';
 const PROVIDER = 'salesdrive';
 const MIN = 60_000;
 const HOUR = 60 * MIN;
@@ -22,7 +24,7 @@ const sleep = (ms: number) => new Promise(r => setTimeout(r, ms));
  * Лимитер на основе журнала запросов в БД (переживает перезапуск сервиса).
  * Минутный лимит - ждём слот (не дольше минуты), часовой/суточный - бросаем ошибку.
  */
-export async function acquireSlot(endpoint: string, opts: { manual?: boolean; noWait?: boolean } = {}): Promise<number> {
+export async function acquireSlot(endpoint: string, opts: RequestInfo & { noWait?: boolean } = {}): Promise<number> {
   for (let attempt = 0; attempt < 3; attempt++) {
     const now = Date.now();
     const [perMin, perHour, perDay] = await Promise.all([
@@ -48,15 +50,19 @@ export async function acquireSlot(endpoint: string, opts: { manual?: boolean; no
       continue;
     }
 
-    const row = await prisma.crmRequestLog.create({ data: { provider: PROVIDER, endpoint } });
+    const row = await prisma.crmRequestLog.create({ data: {
+      provider: PROVIDER, endpoint, operation: opts.operation, crmId: safeId(opts.crmId),
+      manual: Boolean(opts.manual || opts.operation === 'test' || opts.operation === 'botTest'),
+      attempt: opts.attempt ?? 1, requestPage: opts.requestPage
+    } });
     return row.id;
   }
   throw new CrmRateLimitError('minute', new Date(Date.now() + MIN));
 }
 
-export async function completeSlot(id: number, statusCode: number | null, durationMs: number) {
+export async function completeSlot(id: number, statusCode: number | null, durationMs: number, outcome?: string, createdId?: string) {
   await prisma.crmRequestLog
-    .update({ where: { id }, data: { statusCode, durationMs } })
+    .update({ where: { id }, data: { statusCode, durationMs, outcome, ...(createdId && { crmId: safeId(createdId) }) } })
     .catch(() => undefined);
 }
 
@@ -70,12 +76,16 @@ export async function usage() {
   };
 }
 
-/** Журнал старше 2 суток не нужен */
+// Сохраняем целые календарные дни, включая сегодня. Не затрагиваем скользящие 24 часа.
 export async function purgeOld() {
-  const { count } = await prisma.crmRequestLog.deleteMany({
-    where: { createdAt: { lt: new Date(Date.now() - 2 * DAY) } }
-  });
-  return count;
+  const { days } = await settings.get('crmHistory');
+  return prisma.$executeRaw`
+    DELETE FROM crm_request_log WHERE provider IN ('salesdrive','salesdrive_pdf')
+    AND created_at < LEAST(
+      (now() AT TIME ZONE 'UTC') - interval '24 hours',
+      (((now() AT TIME ZONE 'Europe/Kyiv')::date - (${days}::int - 1))::timestamp
+        AT TIME ZONE 'Europe/Kyiv') AT TIME ZONE 'UTC'
+    )`;
 }
 
 function count(sinceMs: number) {

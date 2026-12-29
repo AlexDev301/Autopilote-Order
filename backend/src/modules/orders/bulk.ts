@@ -57,7 +57,7 @@ export async function runBulk({ action, rows }: z.infer<typeof bulkSchema>, acto
       if (o.updatedAt.toISOString() !== row.updatedAt)
         throw HttpError.conflict('Задание изменилось после выбора. Выберите его заново.');
       if (action === 'CRM') {
-        const data = await resyncOne(o.originalId);
+        const data = await resyncOne(o.originalId, 'bulk');
         report(
           data.outcome !== 'updated'
             ? 'В CRM нет изменений.'

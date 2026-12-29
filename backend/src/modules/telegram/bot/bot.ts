@@ -584,7 +584,7 @@ export function createBot(token: string, config?: BotConfig<BotContext>) {
   bot.callbackQuery('cfg:test', act(async ctx => {
     await ctx.answerCallbackQuery({ text: 'Запрашиваю заявку из SalesDrive…' }).catch(() => undefined);
     if (!sd.isConfigured()) throw HttpError.serviceUnavailable('SALESDRIVE_API_KEY не задан');
-    const res = await sd.listOrders({ page: 1, limit: 1 });
+    const res = await sd.listOrders({ page: 1, limit: 1 }, { operation: 'botTest' });
     const sample = res.data[0] as Record<string, unknown> | undefined;
     if (!sample) {
       await ctx.reply('✅ Подключение работает, но заявок нет.');

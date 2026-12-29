@@ -200,7 +200,7 @@ export async function runMonitor(opts: { manual?: boolean } = {}) {
         page,
         limit: env.SALESDRIVE_PAGE_LIMIT,
         filter: { statusId: statusIds, updateAt: { from: toCrmTime(from, env.SALESDRIVE_TIMEZONE) } }
-      }, opts);
+      }, { ...opts, operation: 'refusals' });
       if (page === 1) await rememberStatusLabels(res.meta);
       const rows = res.data as Array<{ id?: unknown; statusId?: unknown; rejectionReasonId?: unknown; updateAt?: unknown }>;
       const ids = rows.map(r => String(r.id)).filter(Boolean);

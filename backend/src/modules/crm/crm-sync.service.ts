@@ -131,7 +131,7 @@ export async function runSync(trigger: 'poller' | 'manual' = 'poller'): Promise<
     let done = false;
     const maxPages = env.SALESDRIVE_MAX_PAGES_PER_RUN;
     for (let page = 1; page <= maxPages; page++) {
-      const res = await sd.listOrders({ page, limit: env.SALESDRIVE_PAGE_LIMIT, filter }, { manual: trigger === 'manual' });
+      const res = await sd.listOrders({ page, limit: env.SALESDRIVE_PAGE_LIMIT, filter }, { manual: trigger === 'manual', operation: 'sync' });
       if (page === 1) await rememberStatusLabels(res.meta);
       result.pages = page;
       result.fetched += res.data.length;
@@ -250,10 +250,10 @@ type UpsertResult = {
  * Повторно загрузить одну заявку из CRM (кнопка «Обновить из CRM»): запрос по ID, без курсора синхронизации,
  * даже если в CRM она не менялась. Задание в работе у исполнителя не меняется - как при обычной синхронизации.
  */
-export async function resyncOne(crmId: string) {
+export async function resyncOne(crmId: string, operation: 'refresh' | 'bulk' = 'refresh') {
   // SalesDrive фильтрует номер заявки только диапазоном: filter[id][from] / filter[id][to].
   // Простой filter[id]=N он молча игнорирует и отдаёт последние заявки - нужной среди них нет («не найдена»)
-  const res = await sd.listOrders({ page: 1, limit: 5, filter: { id: { from: crmId, to: crmId } } }, { manual: true });
+  const res = await sd.listOrders({ page: 1, limit: 5, filter: { id: { from: crmId, to: crmId } } }, { manual: true, operation });
   const raw = res.data.find(r => String((r as { id?: unknown }).id) === String(crmId));
   if (!raw) throw HttpError.notFound(`Заявка #${crmId} не найдена в CRM`);
   const parsed = sdOrderSchema.safeParse(raw);

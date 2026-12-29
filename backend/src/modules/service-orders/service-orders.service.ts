@@ -226,7 +226,7 @@ async function execute(task: { id: number; name: string; statusId: number; items
       error = 'Заявка отправлена, но SalesDrive не вернул её номер - статус не установлен. Проверьте заявку в CRM';
     } else {
       try {
-        await sd.updateOrder(crmId, { statusId: task.statusId }, { manual });
+        await sd.updateOrder(crmId, { statusId: task.statusId }, { manual, operation: 'serviceStatus' });
       } catch (e) {
         error = `Заявка ${crmId} создана, но статус не установлен: ${e instanceof Error ? e.message : String(e)}`;
       }

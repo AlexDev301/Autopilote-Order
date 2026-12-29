@@ -1,3 +1,4 @@
+import { history, historyQuery } from './request-history';
 import * as stockCheck from '@/modules/product-lookup/stock-check.service';
 import * as buyerCheck from '@/modules/blackbox/buyer-check.service';
 import { env } from '@/config/env';
@@ -36,6 +37,15 @@ const settingsSchema = z.object({
 export const crmRouter = Router();
 
 const siteAdmin = authenticate({ allow: ['user'], roles: ['ADMIN'] });
+crmRouter.get('/requests', siteAdmin, validate({ query: historyQuery }), async (req, res) => {
+  res.json(await history(req.validated.query as z.infer<typeof historyQuery>));
+});
+const rotation = z.object({ days: settingsSvc.crmHistorySchema.shape.days.removeDefault() });
+crmRouter.put('/requests/rotation', siteAdmin, validate({ body: rotation }), async (req, res) => {
+  if (req.auth?.type !== 'user') throw HttpError.forbidden();
+  res.json(await settingsSvc.update('crmHistory', req.validated.body as { days: number }, req.auth.userId));
+});
+
 crmRouter.get('/marketplaces', siteAdmin, async (_req, res) => {
   res.json(await markets.listMarkets());
 });
@@ -94,7 +104,7 @@ crmRouter.patch(
  */
 crmRouter.get('/sync/test', authenticate({ allow: ['user'], roles: ['ADMIN'] }), async (_req, res) => {
   if (!sd.isConfigured()) throw HttpError.serviceUnavailable('SALESDRIVE_API_KEY is not set');
-  const data = await sd.listOrders({ page: 1, limit: 1 });
+  const data = await sd.listOrders({ page: 1, limit: 1 }, { operation: 'test' });
   const sample = data.data[0] as Record<string, unknown> | undefined;
   res.json({
     ok: true,

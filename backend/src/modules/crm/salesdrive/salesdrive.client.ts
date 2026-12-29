@@ -1,3 +1,4 @@
+import type { RequestInfo } from './request-info';
 import { env } from '@/config/env';
 import { sdListResponseSchema, type SdListResponse } from './salesdrive.types';
 import { acquireSlot, completeSlot, CrmRateLimitError } from './salesdrive.rate-limiter';
@@ -51,13 +52,19 @@ export function isConfigured() {
 }
 
 /** manual - запрос запущен вручную (панель/бот): не может занять резерв суточного лимита */
-export type RequestOptions = { manual?: boolean; noWait?: boolean; timeoutMs?: number };
+export type RequestOptions = RequestInfo & { noWait?: boolean; timeoutMs?: number };
 
 export async function listOrders(params: ListOrdersParams, opts: RequestOptions = {}): Promise<SdListResponse> {
   const endpoint = '/api/order/list/';
   const url = new URL(endpoint, env.SALESDRIVE_URL);
   url.search = buildQuery(params).toString();
-  const { json, status, text } = await getJson(endpoint, url, opts);
+  const range = params.filter?.id;
+  const crmId = range && typeof range === 'object' && !Array.isArray(range) && range.from != null && range.from === range.to
+    ? String(range.from) : undefined;
+  return getJson(endpoint, url, { operation: 'read', ...opts, requestPage: params.page ?? 1, crmId }, parseOrders);
+}
+
+function parseOrders({ json, status, text }: JsonResponse) {
 
   const parsed = sdListResponseSchema.safeParse(json);
   if (!parsed.success) {
@@ -70,10 +77,12 @@ export async function listOrders(params: ListOrdersParams, opts: RequestOptions 
 }
 
 /** GET к SalesDrive с учётом лимитов: тело как JSON */
-async function getJson(endpoint: string, url: URL, opts: RequestOptions) {
+type JsonResponse = {json: unknown; status: number; text: string};
+async function getJson<T>(endpoint: string, url: URL, opts: RequestOptions, parse: (body: JsonResponse) => T) {
   if (!env.SALESDRIVE_API_KEY) throw new SalesDriveError('SALESDRIVE_API_KEY is not set');
   const slotId = await acquireSlot(endpoint, opts);
   const started = Date.now();
+  let outcome = 'error';
   let statusCode: number | null = null;
 
   try {
@@ -94,17 +103,21 @@ async function getJson(endpoint: string, url: URL, opts: RequestOptions) {
     if (!res.ok) {
       throw new SalesDriveError(`SalesDrive HTTP ${res.status}`, res.status, text.slice(0, 500));
     }
+    let json: unknown;
     try {
-      return { json: JSON.parse(text) as unknown, status: res.status, text };
+      json = JSON.parse(text);
     } catch {
       throw new SalesDriveError('SalesDrive вернул не JSON', res.status, text.slice(0, 500));
     }
+    const result = parse({ json, status: res.status, text });
+    outcome = 'ok';
+    return result;
   } catch (err) {
     if (err instanceof SalesDriveError || err instanceof CrmRateLimitError) throw err;
     const msg = err instanceof Error ? err.message : String(err);
     throw new SalesDriveError(`SalesDrive request failed: ${msg}`, statusCode ?? undefined);
   } finally {
-    await completeSlot(slotId, statusCode, Date.now() - started);
+    await completeSlot(slotId, statusCode, Date.now() - started, outcome);
   }
 }
 
@@ -118,7 +131,10 @@ export type SdDictionaryItem = { id: number; name: string; active?: boolean };
 /** GET /api/payment-methods | /api/shipping-methods | /api/statuses */
 export async function getDictionary(kind: SdDictionary, opts: RequestOptions = {}): Promise<SdDictionaryItem[]> {
   const endpoint = `/api/${kind}`;
-  const { json, status, text } = await getJson(endpoint, new URL(endpoint, env.SALESDRIVE_URL), opts);
+  return getJson(endpoint, new URL(endpoint, env.SALESDRIVE_URL), { operation: kind, ...opts }, body => readDictionary(endpoint, body));
+}
+
+function readDictionary(endpoint: string, { json, status, text }: JsonResponse) {
   // Формат по документации: { "success": true, "data": [{ "id": 25, "name": "Безготівково", "parameter": "card" }] }
   // (у статусов вместо parameter - type). Ошибка - success: false (или status != success в старых ответах)
   const obj = json as { success?: unknown; status?: unknown; message?: unknown; error?: unknown } | null;
@@ -226,8 +242,9 @@ export async function updateOrder(crmId: string | number, data: OrderUpdateData,
   const endpoint = legacy ? '/api/order/update/' : `/api/orders/${encodeURIComponent(String(crmId))}`;
   const body = legacy ? { id: Number(crmId), data } : data;
 
-  const slotId = await acquireSlot(legacy ? endpoint : '/api/orders/{id}', opts);
+  const slotId = await acquireSlot(legacy ? endpoint : '/api/orders/{id}', { operation: 'write', ...opts, crmId: String(crmId) });
   const started = Date.now();
+  let outcome = 'error';
   let statusCode: number | null = null;
 
   try {
@@ -263,13 +280,14 @@ export async function updateOrder(crmId: string | number, data: OrderUpdateData,
     if (json && (json.success === false || json.status === 'error' || (json.message && json.success === undefined && json.status !== 'success'))) {
       throw new SalesDriveError(`SalesDrive: ${String(json.message ?? json.error ?? 'update failed')}`, res.status, text.slice(0, 500));
     }
+    outcome = 'ok';
     return json;
   } catch (err) {
     if (err instanceof SalesDriveError || err instanceof CrmRateLimitError) throw err;
     const msg = err instanceof Error ? err.message : String(err);
     throw new SalesDriveError(`SalesDrive request failed: ${msg}`, statusCode ?? undefined);
   } finally {
-    await completeSlot(slotId, statusCode, Date.now() - started);
+    await completeSlot(slotId, statusCode, Date.now() - started, outcome);
   }
 }
 
@@ -294,8 +312,10 @@ export interface CreateOrderProduct {
 export async function createOrder(products: CreateOrderProduct[], extra: Record<string, unknown> = {}, opts: RequestOptions = {}) {
   if (!env.SALESDRIVE_API_KEY) throw new SalesDriveError('SALESDRIVE_API_KEY не задан');
   const endpoint = '/api/orders';
-  const slotId = await acquireSlot(endpoint, opts);
+  const slotId = await acquireSlot(endpoint, { operation: 'service', ...opts });
+  let createdId: string | undefined;
   const started = Date.now();
+  let outcome = 'error';
   let statusCode: number | null = null;
   try {
     const res = await fetch(new URL(endpoint, env.SALESDRIVE_URL), {
@@ -323,11 +343,13 @@ export async function createOrder(products: CreateOrderProduct[], extra: Record<
     // ID заявки: в разных версиях ответа - data.orderId / data.id / orderId / id
     const data = (json?.data && typeof json.data === 'object' ? json.data : {}) as Record<string, unknown>;
     const id = data.orderId ?? data.id ?? json?.orderId ?? json?.id ?? null;
+    if (id != null) createdId = String(id);
+    outcome = 'ok';
     return { crmId: id === null || id === undefined || id === '' ? null : String(id), raw: json };
   } catch (err) {
     if (err instanceof SalesDriveError || err instanceof CrmRateLimitError) throw err;
     throw new SalesDriveError(`SalesDrive request failed: ${err instanceof Error ? err.message : String(err)}`, statusCode ?? undefined);
   } finally {
-    await completeSlot(slotId, statusCode, Date.now() - started);
+    await completeSlot(slotId, statusCode, Date.now() - started, outcome, createdId);
   }
 }

@@ -1,3 +1,4 @@
+import { writePurpose } from './salesdrive/request-info';
 import { policySelect, stopReason } from '@/modules/suppliers/ttn-replacement';
 import type { Review } from '@/modules/orders/supplier-review';
 import { sdOrderSchema } from './salesdrive/salesdrive.types';
@@ -126,7 +127,7 @@ export async function processOutbox(limit = 10, opts: { manual?: boolean } = {})
 }
 
 // Проверка перед повтором защищает от поздней отправки старой ТТН и ручных изменений в SalesDrive.
-async function sendConfirmedNumber(orderId: number | null, crmId: string, data: Record<string, unknown>, manual: boolean) {
+async function sendConfirmedNumber(orderId: number | null, crmId: string, data: Record<string, unknown>, manual: boolean, attempt: number) {
   if (!orderId || !env.SALESDRIVE_PUSH_TTN) throw new sd.SalesDriveError('Отправка ТТН отключена или задание удалено', 422);
   const order = await prisma.order.findUnique({
     where: { id: orderId },
@@ -145,15 +146,15 @@ async function sendConfirmedNumber(orderId: number | null, crmId: string, data: 
     (order.cancellation && ['PENDING', 'CLAIMED', 'AUTHORIZED', 'DONE'].includes(order.cancellation.state))
   )
     throw new sd.SalesDriveError('Подтверждение устарело. Повторно проверьте заказ и ТТН.', 422);
-  const { number } = await checkCrmNumber(crmId, accepted, manual);
+  const { number } = await checkCrmNumber(crmId, accepted, manual, attempt);
   if (number === accepted.to) return;
-  await sd.updateOrder(crmId, { [accepted.carrier]: { ttn: accepted.to } }, { manual });
+  await sd.updateOrder(crmId, { [accepted.carrier]: { ttn: accepted.to } }, { manual, attempt, operation: 'replace' });
 }
 
-async function checkCrmNumber(crmId: string, accepted: Pick<Review, 'from' | 'to'>, manual: boolean) {
+async function checkCrmNumber(crmId: string, accepted: Pick<Review, 'from' | 'to'>, manual: boolean, attempt: number) {
   const response = await sd.listOrders(
     { page: 1, limit: 5, filter: { id: { from: crmId, to: crmId } } },
-    { manual, noWait: true }
+    { manual, noWait: true, attempt, operation: 'verifyTtn' }
   );
   const rows = response.data.flatMap((raw) => {
     const parsed = sdOrderSchema.safeParse(raw);
@@ -187,7 +188,7 @@ async function checkCrmNumber(crmId: string, accepted: Pick<Review, 'from' | 'to
 
 // Перед автоматической записью читаем живую заявку и повторно проверяем правило.
 // При повторе после сбоя уже записанный номер не отправляем второй раз.
-async function automaticNumber(autoId: number, id: number | null, crmId: string, manual: boolean) {
+async function automaticNumber(autoId: number, id: number | null, crmId: string, manual: boolean, attempt: number) {
   if (!id || !env.SALESDRIVE_PUSH_TTN) throw new sd.SalesDriveError('Запись ТТН недоступна.', 422);
   const { canRead, commitNumber } = await import('@/modules/orders/supplier-review');
   const before = await prisma.order.findUnique({ where: { id } });
@@ -209,7 +210,7 @@ async function automaticNumber(autoId: number, id: number | null, crmId: string,
     if (Date.now() - Date.parse(r.at) < 180000) return 'waiting';
     throw new sd.SalesDriveError('Проверка у поставщика не завершилась. Сверьте ТТН вручную.', 422);
   }
-  const current = await checkCrmNumber(crmId, r, manual);
+  const current = await checkCrmNumber(crmId, r, manual, attempt);
   const refused = await settings.refusalStatusIds();
   return prisma.$transaction(
     async (tx) => {
@@ -249,7 +250,7 @@ async function automaticNumber(autoId: number, id: number | null, crmId: string,
         await tx.order.update({ where: { id }, data: { supplierTtnReview: { ...r, reason } } });
         return 'blocked';
       }
-      if (current.number !== r.to) await sd.updateOrder(crmId, { [r.carrier]: { ttn: r.to } }, { manual, noWait: true });
+      if (current.number !== r.to) await sd.updateOrder(crmId, { [r.carrier]: { ttn: r.to } }, { manual, noWait: true, attempt, operation: 'replaceAuto' });
       await commitNumber(tx, o, r, null);
       return 'done';
     },
@@ -270,7 +271,7 @@ async function sendOne(id: number, manual = false): Promise<'sent' | 'deferred' 
     // A late placement or TTN must not replace a refusal while the runner verifies it.
     const data = { ...(row.data as Record<string, unknown>) };
     if (row.kind === 'TTN:auto') {
-      const result = await automaticNumber(id, row.orderId, row.crmId, manual);
+      const result = await automaticNumber(id, row.orderId, row.crmId, manual, row.attempts + 1);
       if (result === 'waiting') {
         await prisma.crmOutbox.update({ where: { id }, data: { nextAttemptAt: new Date(Date.now() + 10000) } });
         return 'deferred';
@@ -293,10 +294,10 @@ async function sendOne(id: number, manual = false): Promise<'sent' | 'deferred' 
         return 'skipped';
       }
     } else if (row.kind === 'TTN:confirmed') {
-      await sendConfirmedNumber(row.orderId, row.crmId, data, manual);
+      await sendConfirmedNumber(row.orderId, row.crmId, data, manual, row.attempts + 1);
     } else if (row.kind === 'STATUS:manual') {
       const { sendManualStatus } = await import('./manual-status');
-      await sendManualStatus(row.orderId, row.crmId, data);
+      await sendManualStatus(row.orderId, row.crmId, data, row.attempts + 1);
     } else {
       if (row.kind === 'TTN' && row.orderId) {
         const order = await prisma.order.findUnique({
@@ -324,7 +325,7 @@ async function sendOne(id: number, manual = false): Promise<'sent' | 'deferred' 
         )
           delete data.statusId;
       }
-      if (Object.keys(data).length) await sd.updateOrder(row.crmId, data, { manual });
+      if (Object.keys(data).length) await sd.updateOrder(row.crmId, data, { manual, attempt: row.attempts + 1, operation: writePurpose(row.kind) });
     }
     await prisma.crmOutbox.update({
       where: { id: row.id },

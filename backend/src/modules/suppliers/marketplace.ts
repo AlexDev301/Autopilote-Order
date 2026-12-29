@@ -1,9 +1,10 @@
+import type { Prisma } from '@/generated/prisma/client';
 import { z } from 'zod';
 import { env } from '@/config/env';
 import { prisma } from '@/lib/prisma';
 import { HttpError } from '@/shared/errors/http-error';
 
-import { marketName, normalize, type Site } from '@/modules/crm/sites';
+import { catalogKey, catalogSchema, marketName, normalize, type Site } from '@/modules/crm/sites';
 const unique = (list: string[]) => new Set(list.map(normalize)).size === list.length;
 const label = z.string().trim().min(1).max(250);
 export const mappingSchema = z.object({
@@ -40,14 +41,29 @@ export async function loadMapping(id: number): Promise<Mapping> {
   return row ? mappingSchema.parse(row.value) : { sites: [], promotions: [], links: [] };
 }
 
-export async function saveMapping(id: number, value: Mapping, updatedById: number) {
-  if (!(await prisma.supplier.count({ where: { id } }))) throw HttpError.notFound('Поставщик не найден');
+export async function saveMapping(id: number, value: Mapping, updatedById: number, db: Prisma.TransactionClient = prisma) {
+  if (!(await db.supplier.count({ where: { id } }))) throw HttpError.notFound('Поставщик не найден');
   const key = settingKey(id);
-  await prisma.appSetting.upsert({
+  await db.appSetting.upsert({
     where: { key },
     create: { key, value, updatedById },
     update: { value, updatedById }
   });
+}
+
+// Один снимок для сайта и поставщика, даже если администратор одновременно переименовал площадку.
+export async function orderMarkets(id: number, needMapping: boolean) {
+  const key = settingKey(id);
+  const rows = await prisma.appSetting.findMany({
+    where: { key: { in: needMapping ? [catalogKey, key] : [catalogKey] } },
+    select: { key: true, value: true }
+  });
+  const catalog = rows.find(r => r.key === catalogKey);
+  const supplier = rows.find(r => r.key === key);
+  return {
+    sites: catalog ? catalogSchema.parse(catalog.value).sites : [],
+    mapping: supplier ? mappingSchema.parse(supplier.value) : { sites: [], links: [], promotions: [] }
+  };
 }
 
 // SalesDrive может вернуть значение списка строкой, объектом или массивом.

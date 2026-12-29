@@ -19,6 +19,8 @@ import { useState } from 'react';
 
 import { siteApi, suppliersApi, type MarketplaceMapping } from '@/api/services';
 import { QueryError } from '@/components/ui';
+import { directoryKey, useDirectory } from '@/features/crm/market-queries';
+import { AddMarket } from '@/features/crm/MarketDirectory';
 import { catalogKey, keyOf, marketNames } from '@/features/crm/site-catalog';
 
 export function MarketplaceModal({ id }: { id: number }) {
@@ -31,6 +33,7 @@ export function MarketplaceModal({ id }: { id: number }) {
 function Editor({ id, initial }: { id: number; initial: MarketplaceMapping }) {
   const client = useQueryClient();
   const catalog = useQuery({ queryKey: catalogKey, queryFn: siteApi.get });
+  const directory = useDirectory();
   const [sites, setSites] = useState(initial.sites);
   const [links, setLinks] = useState(initial.links ?? []);
   const [promotions, setPromotions] = useState(initial.promotions);
@@ -40,15 +43,34 @@ function Editor({ id, initial }: { id: number; initial: MarketplaceMapping }) {
     onSuccess: () => {
       void client.invalidateQueries({ queryKey: ['suppliers', id, 'marketplace'] });
       void client.invalidateQueries({ queryKey: ['orders'] });
+      void client.invalidateQueries({ queryKey: directoryKey });
       modals.closeAll();
     },
     meta: { successMessage: 'Сопоставления сохранены' }
   });
   const rows = catalog.data?.sites ?? [];
-  const names = marketNames([...rows, ...links, ...sites].map(row => row.marketplace));
+  const names = marketNames((directory.data?.items ?? []).map(item => item.name));
   const keys = sites.map(row => keyOf(row.site));
   const invalid = keys.includes('') || keys.length !== new Set(keys).size || sites.some(row => !row.marketplace);
   const available = names.filter(name => !links.some(l => keyOf(l.marketplace) === keyOf(name)));
+  const connect = (marketplace: string) =>
+    setLinks(current =>
+      current.some(link => keyOf(link.marketplace) === keyOf(marketplace))
+        ? current
+        : [...current, { marketplace, supplierName: '', requireExternalId: true }]
+    );
+  const overrides = new Map(sites.map(s => [keyOf(s.site), s.marketplace]));
+  const counts = new Map<string, number>();
+  for (const { name } of rows) counts.set(keyOf(name), (counts.get(keyOf(name)) ?? 0) + 1);
+  const byMarket = new Map<string, string[]>();
+  for (const row of rows) {
+    const name = keyOf(row.name);
+    const byName = !/^\d+$/.test(name) && counts.get(name) === 1 ? overrides.get(name) : undefined;
+    const market = keyOf((row.id && overrides.get(row.id)) || byName || row.marketplace);
+    if (!market) continue;
+    if (!byMarket.has(market)) byMarket.set(market, []);
+    byMarket.get(market)!.push((row.id ? row.id + ' · ' : '') + row.name + (row.active ? '' : ' (архив)'));
+  }
   const updateLink = (i: number, patch: Partial<MarketplaceMapping['links'][number]>) =>
     setLinks(links.map((row, n) => (n === i ? { ...row, ...patch } : row)));
   const options = new Map<string, string>();
@@ -62,9 +84,10 @@ function Editor({ id, initial }: { id: number; initial: MarketplaceMapping }) {
   return (
     <Stack>
       <Text size="sm">
-        Общие сопоставления находятся в «SalesDrive CRM → Сайты». Подключите нужные маркетплейсы один раз для всех их
-        сайтов.
+        Подключите маркетплейс из справочника SalesDrive CRM. Сайты берутся из вкладки «Сайты». Для отдельного сайта
+        можно выбрать другую площадку ниже.
       </Text>
+      {directory.isError && <QueryError error={directory.error} onRetry={() => void directory.refetch()} />}
       {catalog.isError && <QueryError error={catalog.error} onRetry={() => void catalog.refetch()} />}
       <TagsInput
         label={`Акционная доставка · ${fields.promotion}`}
@@ -77,6 +100,23 @@ function Editor({ id, initial }: { id: number; initial: MarketplaceMapping }) {
         maxTags={200}
       />
       <Divider label="Доступные маркетплейсы" />
+      <Group align="end">
+        <Select
+          flex={1}
+          miw={200}
+          aria-label="Подключить маркетплейс"
+          placeholder="Подключить маркетплейс"
+          searchable
+          value={null}
+          disabled={!directory.data || links.length >= 200}
+          data={available}
+          nothingFoundMessage={names.length ? 'Нет доступных вариантов' : 'Сначала добавьте маркетплейс'}
+          onChange={value => {
+            if (value) connect(value);
+          }}
+        />
+        <AddMarket directory={directory.data} disabled={links.length >= 200} onAdd={connect} />
+      </Group>
       {links.map((row, i) => (
         <Card key={row.marketplace} p="sm" withBorder>
           <Stack gap="xs">
@@ -93,8 +133,12 @@ function Editor({ id, initial }: { id: number; initial: MarketplaceMapping }) {
                 <IconTrash size={16} />
               </ActionIcon>
             </Group>
+            <Text size="xs" c="dimmed" style={{ overflowWrap: 'anywhere' }}>
+              Сайты CRM · {byMarket.get(keyOf(row.marketplace))?.join(', ') || 'Нет привязок'}
+            </Text>
             <TextInput
               label="Название у поставщика"
+              description="Точный пункт в списке поставщика. Оставьте пустым, если название совпадает."
               placeholder={row.marketplace}
               maxLength={100}
               value={row.supplierName}
@@ -108,27 +152,13 @@ function Editor({ id, initial }: { id: number; initial: MarketplaceMapping }) {
           </Stack>
         </Card>
       ))}
-      {available.length > 0 && (
-        <Select
-          aria-label="Подключить маркетплейс"
-          placeholder="Подключить маркетплейс"
-          searchable
-          value={null}
-          data={available}
-          onChange={marketplace => {
-            if (marketplace && available.includes(marketplace))
-              setLinks([...links, { marketplace, supplierName: '', requireExternalId: true }]);
-          }}
-        />
-      )}
       <Text size="xs" c="dimmed">
-        Для OptDrop оставьте ввод ID включённым. Если акция совпала, а связь или обязательный ID отсутствуют, шаблон
-        OptDrop остановит оформление.
+        Если акция совпала, а связь или обязательный ID отсутствует, шаблон OptDrop остановит оформление.
       </Text>
-      <Divider label="Исключения по сайтам" />
+      <Divider label="Привязки отдельных сайтов" />
       <Text size="xs" c="dimmed">
-        Только для особых случаев. Исключение действует даже без общей связи и имеет приоритет. Старые настройки
-        сохранены здесь. По умолчанию для исключений требуется ID заказа.
+        Здесь можно изменить маркетплейс сайта только для этого поставщика. Такая привязка имеет приоритет над общей.
+        Если площадка не подключена выше, используется её название из справочника и требуется ID заказа.
       </Text>
       {sites.map((row, i) => (
         <Group key={i} gap="xs" wrap="nowrap" align="end">
@@ -171,10 +201,10 @@ function Editor({ id, initial }: { id: number; initial: MarketplaceMapping }) {
       <Button
         variant="light"
         leftSection={<IconPlus size={16} />}
-        disabled={!rows.length || sites.length >= 200}
+        disabled={!rows.length || !names.length || sites.length >= 200}
         onClick={() => setSites([...sites, { site: '', marketplace: '' }])}
       >
-        Добавить исключение
+        Привязать сайт
       </Button>
       {invalid && (
         <Text size="sm" c="red">
@@ -185,7 +215,11 @@ function Editor({ id, initial }: { id: number; initial: MarketplaceMapping }) {
         <Button variant="default" onClick={() => modals.closeAll()}>
           Отмена
         </Button>
-        <Button disabled={invalid} loading={save.isPending} onClick={() => save.mutate()}>
+        <Button
+          disabled={invalid || !directory.data || !catalog.data}
+          loading={save.isPending}
+          onClick={() => save.mutate()}
+        >
           Сохранить
         </Button>
       </Group>

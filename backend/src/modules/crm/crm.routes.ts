@@ -15,6 +15,7 @@ import * as settingsSvc from '@/modules/settings/settings.service';
 import { assertManualAllowed } from '@/shared/utils/manual-throttle';
 import { itemIdParamsSchema, type ItemIdParams } from '@/shared/schemas/search.schemas';
 import * as sites from './sites';
+import * as markets from './marketplace-directory';
 import * as sd from './salesdrive/salesdrive.client';
 
 const settingsSchema = z.object({
@@ -35,6 +36,13 @@ const settingsSchema = z.object({
 export const crmRouter = Router();
 
 const siteAdmin = authenticate({ allow: ['user'], roles: ['ADMIN'] });
+crmRouter.get('/marketplaces', siteAdmin, async (_req, res) => {
+  res.json(await markets.listMarkets());
+});
+crmRouter.put('/marketplaces', siteAdmin, validate({ body: markets.changeSchema }), async (req, res) => {
+  if (req.auth?.type !== 'user') throw HttpError.forbidden();
+  res.json(await markets.changeMarket(req.validated.body as z.infer<typeof markets.changeSchema>, req.auth.userId));
+});
 crmRouter.get('/sites', siteAdmin, async (_req, res) => {
   res.json(await sites.getCatalog());
 });
@@ -43,7 +51,7 @@ crmRouter.post('/sites/import', siteAdmin, async (_req, res) => {
 });
 crmRouter.put('/sites', siteAdmin, validate({ body: sites.catalogSchema }), async (req, res) => {
   if (req.auth?.type !== 'user') throw HttpError.forbidden();
-  res.json(await sites.saveCatalog(req.validated.body as z.infer<typeof sites.catalogSchema>, req.auth.userId));
+  res.json(await markets.saveSites(req.validated.body as z.infer<typeof sites.catalogSchema>, req.auth.userId));
 });
 
 crmRouter.get('/sync/status', authenticate({ scopes: ['crm:sync'] }), async (_req, res) => {

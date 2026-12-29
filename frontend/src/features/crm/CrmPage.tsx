@@ -28,6 +28,7 @@ import {
   IconDatabaseSearch,
   IconInbox,
   IconWorld,
+  IconBuildingStore,
   IconPlayerPlay,
   IconPlugConnected,
   IconRefresh,
@@ -56,6 +57,7 @@ import { useAuth } from '@/features/auth/auth-context';
 import { formatDateTime, formatRelative, orDash } from '@/lib/format';
 import { OUTBOX_STATUS, REFUSAL_STAGE } from '@/lib/labels';
 
+import { MarketDirectoryTab } from './MarketDirectory';
 import { SitesTab } from './SitesTab';
 import { ProductLookupTab } from './ProductLookupTab';
 import { ServiceOrdersTab } from './ServiceOrdersTab';
@@ -86,6 +88,9 @@ export default function CrmPage() {
           {hasRole('ADMIN') && (
             <Tabs.Tab value="sites" leftSection={<IconWorld size={16} />}>Сайты</Tabs.Tab>
           )}
+          {hasRole('ADMIN') && (
+            <Tabs.Tab value="markets" leftSection={<IconBuildingStore size={16} />}>Маркетплейсы</Tabs.Tab>
+          )}
           <Tabs.Tab value="base" leftSection={<IconDatabaseSearch size={16} />}>
             База товаров
           </Tabs.Tab>
@@ -106,6 +111,7 @@ export default function CrmPage() {
           <DictionariesTab />
         </Tabs.Panel>
         {hasRole('ADMIN') && <Tabs.Panel value="sites"><SitesTab /></Tabs.Panel>}
+        {hasRole('ADMIN') && <Tabs.Panel value="markets"><MarketDirectoryTab /></Tabs.Panel>}
         <Tabs.Panel value="base">
           <ProductLookupTab />
         </Tabs.Panel>

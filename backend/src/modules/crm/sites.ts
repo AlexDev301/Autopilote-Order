@@ -1,3 +1,4 @@
+import type { Prisma } from '@/generated/prisma/client';
 import { randomUUID } from 'node:crypto';
 import { z } from 'zod';
 import { env } from '@/config/env';
@@ -37,22 +38,23 @@ export const catalogSchema = z.object({
     }, 'Повторяется ID сайта или название сайта без ID')
 });
 const field = env.SALESDRIVE_FIELD_SITE;
-const key = 'crm:sites:' + field;
+export const catalogKey = 'crm:sites:' + field;
+const key = catalogKey;
 
 export async function getCatalog() {
   const saved = await prisma.appSetting.findUnique({ where: { key } });
   return saved ? catalogSchema.parse(saved.value) : { field, version: null, sites: [] as Site[] };
 }
 
-export async function saveCatalog(data: z.infer<typeof catalogSchema>, updatedById: number) {
+export async function saveCatalog(data: z.infer<typeof catalogSchema>, updatedById: number, db: Prisma.TransactionClient = prisma) {
   const conflict = () => HttpError.conflict('Справочник сайтов изменился. Обновите страницу и повторите сохранение.');
   if (data.field !== field) throw conflict();
   const value = { ...data, version: randomUUID() };
   if (data.version === null) {
-    const result = await prisma.appSetting.createMany({ data: [{ key, value, updatedById }], skipDuplicates: true });
+    const result = await db.appSetting.createMany({ data: [{ key, value, updatedById }], skipDuplicates: true });
     if (!result.count) throw conflict();
   } else {
-    const result = await prisma.appSetting.updateMany({
+    const result = await db.appSetting.updateMany({
       where: { key, value: { path: ['version'], equals: data.version } },
       data: { value, updatedById }
     });

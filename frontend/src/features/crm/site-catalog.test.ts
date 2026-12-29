@@ -17,5 +17,8 @@ it('присваивает ID ручному сайту только при од
   const incoming = { ...site, marketplace: '' };
   expect(mergeSites([manual], [incoming])).toEqual([site]);
   expect(mergeSites([manual], [incoming, { ...incoming, id: '4' }])).toHaveLength(3);
-  expect(marketNames(['ROZETKA', 'Prom', 'Shop', 'shop '])).toEqual(['Prom', 'Rozetka', 'Shop']);
+});
+it('оставляет только введённые названия без предустановок и повторов', () => {
+  expect(marketNames([])).toEqual([]);
+  expect(marketNames(['  ', 'New  Shop', 'new shop', 'Market '])).toEqual(['New  Shop', 'Market']);
 });

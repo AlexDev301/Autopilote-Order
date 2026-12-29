@@ -1,5 +1,4 @@
-import { getCatalog } from '@/modules/crm/sites';
-import { loadMapping, resolveMarketplace, resolveSite } from '@/modules/suppliers/marketplace';
+import { orderMarkets, resolveMarketplace, resolveSite } from '@/modules/suppliers/marketplace';
 import { attachScreenshots } from '@/modules/orders/bas-report';
 import { decryptOpt } from '@/lib/crypto';
 import { prisma } from '@/lib/prisma';
@@ -240,9 +239,10 @@ export async function buildPlan(orderId: number, auth?: AuthContext, opts: { kin
     warnings.push(`Отделение по коду из заявки не найдено в справочнике Новой почты (№${order.deliveryBranch ?? '?'}): выбор по номеру`);
   }
 
-  const source = resolveSite((await getCatalog()).sites, order.crmPayload);
-  const marketplace = kind === 'ORDER' && order.ttnMode === 'SUPPLIER_TTN'
-    ? resolveMarketplace(await loadMapping(order.supplierId), order.crmPayload, source) : null;
+  const useMarketplace = kind === 'ORDER' && order.ttnMode === 'SUPPLIER_TTN';
+  const { sites, mapping } = await orderMarkets(order.supplierId, useMarketplace);
+  const source = resolveSite(sites, order.crmPayload);
+  const marketplace = useMarketplace ? resolveMarketplace(mapping, order.crmPayload, source) : null;
   if (marketplace?.error) warnings.push(marketplace.error);
   const base: Ctx = {
     'order.site': source?.site?.name ?? null,

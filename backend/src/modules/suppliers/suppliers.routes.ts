@@ -1,3 +1,4 @@
+import { saveSupplier } from '@/modules/crm/marketplace-directory';
 import { replacementFields } from './ttn-replacement';
 import * as marketplace from './marketplace';
 import { claimProbe, reportProbe } from './balance-probe';
@@ -123,7 +124,7 @@ suppliersRouter.get('/:id/marketplace', admin, validate({ params: itemIdParamsSc
 });
 suppliersRouter.put('/:id/marketplace', admin, validate({ params: itemIdParamsSchema, body: marketplace.mappingSchema }), async (req, res) => {
   if (req.auth?.type !== 'user') throw HttpError.forbidden();
-  await marketplace.saveMapping(id(req), req.validated.body as z.infer<typeof marketplace.mappingSchema>, req.auth.userId);
+  await saveSupplier(id(req), req.validated.body as z.infer<typeof marketplace.mappingSchema>, req.auth.userId);
   res.json({ ok: true });
 });
 const filterQuery = z.object({ supplierId: z.coerce.number().int().positive().optional() });

@@ -189,6 +189,18 @@ export const ordersApi = {
 
 // ── Поставщики и шаблоны ───────────────────────────────────────────────────
 export type CrmSite = { id: string; name: string; active: boolean; marketplace: string };
+export type CrmMarket = { name: string; sites: string[]; suppliers: string[] };
+export type MarketDirectory = { version: string | null; items: CrmMarket[] };
+export type MarketChange =
+  | { action: 'add'; name: string }
+  | { action: 'rename'; previous: string; name: string }
+  | { action: 'delete'; previous: string };
+export const directoryApi = {
+  get: () => http.get<MarketDirectory>('/crm/marketplaces').then(r => r.data),
+  change: (change: MarketChange, version: string | null) =>
+    http.put<MarketDirectory>('/crm/marketplaces', { ...change, version }).then(r => r.data)
+};
+
 export type SiteCatalog = { field: string; version: string | null; sites: CrmSite[] };
 export const siteApi = {
   get: () => http.get<SiteCatalog>('/crm/sites').then(r => r.data),

@@ -5,7 +5,7 @@ export const keyOf = (value: string) => value.trim().replace(/\s+/gu, ' ').toLow
 
 export function marketNames(values: string[]) {
   const names = new Map<string, string>();
-  for (const value of ['Prom', 'Rozetka', ...values]) {
+  for (const value of values) {
     const key = keyOf(value);
     if (key && !names.has(key)) names.set(key, value.trim());
   }

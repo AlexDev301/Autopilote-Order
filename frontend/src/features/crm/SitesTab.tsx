@@ -1,7 +1,7 @@
 import {
   ActionIcon,
   Alert,
-  Autocomplete,
+  Select,
   Badge,
   Button,
   Card,
@@ -20,6 +20,8 @@ import { useState } from 'react';
 
 import { siteApi, type CrmSite, type SiteCatalog } from '@/api/services';
 import { QueryError } from '@/components/ui';
+import { directoryKey, useDirectory } from './market-queries';
+import { AddMarket } from './MarketDirectory';
 import { catalogKey, keyOf, marketNames, mergeSites } from './site-catalog';
 
 export function SitesTab() {
@@ -31,6 +33,7 @@ export function SitesTab() {
 
 function Catalog({ initial }: { initial: SiteCatalog }) {
   const client = useQueryClient();
+  const directory = useDirectory();
   const [saved, setSaved] = useState(initial);
   const [rows, setRows] = useState(initial.sites);
   const [search, setSearch] = useState('');
@@ -42,6 +45,8 @@ function Catalog({ initial }: { initial: SiteCatalog }) {
       setSaved(data);
       setRows(data.sites);
       client.setQueryData(catalogKey, data);
+      void client.invalidateQueries({ queryKey: directoryKey });
+      void client.invalidateQueries({ queryKey: ['orders'] });
       setNotice('');
     },
     meta: { successMessage: 'Справочник сайтов сохранён' }
@@ -63,7 +68,7 @@ function Catalog({ initial }: { initial: SiteCatalog }) {
     }
   });
   const pending = save.isPending || load.isPending;
-  const names = marketNames(rows.map(r => r.marketplace));
+  const names = marketNames((directory.data?.items ?? []).map(item => item.name));
   const keys = rows.map(row => (row.id ? 'id:' + row.id : 'name:' + keyOf(row.name)));
   const invalid =
     rows.some(row => !row.name.trim() || (row.id && !/^\d{1,30}$/.test(row.id))) ||
@@ -86,6 +91,7 @@ function Catalog({ initial }: { initial: SiteCatalog }) {
             <Badge variant="light">{saved.field}</Badge>
           </Group>
           <Group gap="xs">
+            <AddMarket directory={directory.data} disabled={pending} />
             <Button
               variant="light"
               leftSection={<IconCloudDownload size={17} />}
@@ -105,10 +111,11 @@ function Catalog({ initial }: { initial: SiteCatalog }) {
           </Group>
         </Group>
         <Text size="sm" c="dimmed">
-          Привяжите сайты к маркетплейсам один раз для всех поставщиков. В карточке поставщика подключите доступные
-          маркетплейсы и укажите акции. Загрузка расходует один запрос CRM. Сопоставления сохраняются по ID,
-          отсутствующие в ответе сайты помечаются как архивные.
+          Выберите площадку из общего справочника. Переименовать или удалить её можно на вкладке «Маркетплейсы».
+          Загрузка расходует один запрос CRM. Сопоставления сохраняются по ID, отсутствующие в ответе сайты помечаются
+          как архивные.
         </Text>
+        {directory.isError && <QueryError error={directory.error} onRetry={() => void directory.refetch()} />}
         {notice && <Alert>{notice}</Alert>}
         <Group justify="space-between">
           <TextInput
@@ -180,15 +187,16 @@ function Catalog({ initial }: { initial: SiteCatalog }) {
                     )}
                   </Table.Td>
                   <Table.Td>
-                    <Autocomplete
+                    <Select
                       aria-label={`Маркетплейс сайта ${row.name || i + 1}`}
-                      placeholder="Выберите или введите"
+                      placeholder="Выберите маркетплейс"
+                      searchable
+                      nothingFoundMessage="Добавьте маркетплейс в справочник"
                       data={names}
-                      value={row.marketplace}
-                      maxLength={100}
-                      disabled={pending}
+                      value={names.find(v => keyOf(v) === keyOf(row.marketplace)) ?? null}
+                      disabled={pending || !directory.data}
                       clearable
-                      onChange={value => update(i, { marketplace: value })}
+                      onChange={value => update(i, { marketplace: value ?? '' })}
                     />
                   </Table.Td>
                   <Table.Td>

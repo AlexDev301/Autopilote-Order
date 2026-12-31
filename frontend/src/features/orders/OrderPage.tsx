@@ -40,6 +40,7 @@ import { useQuery } from '@tanstack/react-query';
 import { modals } from '@mantine/modals';
 import { Link, useParams } from 'react-router';
 
+import { LinkSupplierOrder } from './LinkSupplierOrder';
 import { RefusalBadge, ManualMenu, OrderStatusNotice } from './OrderStatus';
 import { qk } from '@/api/query-keys';
 import { blackboxApi, ordersApi, productLookupApi } from '@/api/services';
@@ -197,6 +198,7 @@ function OrderView({ order }: { order: Order }) {
               </Button>
             </Menu.Target>
             <Menu.Dropdown>
+              <LinkSupplierOrder order={order} menu />
               <ManualMenu order={order} />
               {LOCKED.has(order.taskStatus) && (
                 <Menu.Label>Исполнитель работает с заданием - правка недоступна</Menu.Label>
@@ -511,7 +513,14 @@ function OrderView({ order }: { order: Order }) {
                   },
                   {
                     label: '№ заказа у поставщика',
-                    value: order.supplierOrderId ? <CopyValue value={order.supplierOrderId} /> : '-'
+                    value: order.supplierOrderId?.trim() ? (
+                      <Group gap={6}>
+                        <CopyValue value={order.supplierOrderId} />
+                        {order.manualTaskChange?.action === 'LINK' && (
+                          <Badge size="xs" variant="outline" color="blue">Привязан вручную</Badge>
+                        )}
+                      </Group>
+                    ) : <LinkSupplierOrder order={order} />
                   },
                   { label: 'Размещён', value: formatDateTime(order.placedAt) },
                   {

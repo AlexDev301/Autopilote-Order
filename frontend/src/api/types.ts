@@ -197,7 +197,7 @@ export interface Order {
   refusalManualBy?: number | null;
   shipmentKnown?: boolean;
   shipmentConfirmedAt?: ISODate | null;
-  manualTaskChange?: {from: TaskStatus; to: TaskStatus; userId:number; at:ISODate} | null;
+  manualTaskChange?: {action?: 'LINK'; from: TaskStatus; to: TaskStatus; userId:number; at:ISODate} | null;
   cancellationState?: string | null;
   crmWriteEnabled?: boolean;
   crmWriteState?: string | null;

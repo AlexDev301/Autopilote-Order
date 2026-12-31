@@ -8,9 +8,12 @@ import { schedule } from './cancellation.service';
 import * as tickets from '@/modules/tickets/tickets.service';
 import type { Prisma } from '@/generated/prisma/client';
 
+import { linkAction, linkSupplierOrder } from './link-supplier-order';
+
 const version = z.iso.datetime();
 const crmId = z.int().positive().max(2147483647);
 export const manualAction = z.discriminatedUnion('action', [
+  linkAction,
   z.strictObject({
     action: z.literal('TASK'),
     updatedAt: version,
@@ -32,8 +35,8 @@ export async function manualChange(
   change: z.infer<typeof manualAction>,
   actor: { userId: number; role: string }
 ) {
-  const target = change.action === 'TASK' ? undefined : change.crmStatusId;
-  if ((target || change.action === 'TASK') && actor.role !== 'ADMIN')
+  const target = 'crmStatusId' in change ? change.crmStatusId : undefined;
+  if ((target || change.action === 'TASK' || change.action === 'LINK') && actor.role !== 'ADMIN')
     throw HttpError.forbidden('Доступно администратору');
   if (target && !isWritebackEnabled()) throw HttpError.conflict('Запись в SalesDrive отключена');
   const index = await statusIndex();
@@ -48,6 +51,12 @@ export async function manualChange(
       throw HttpError.conflict('Задание изменилось. Обновите карточку.');
     if (order.cancellation && active.includes(order.cancellation.state))
       throw HttpError.conflict('Выполняется отмена у поставщика. Дождитесь результата.');
+    if (change.action === 'LINK') {
+      if (order.cancellation || (order.crmStatusId && index.refused.has(order.crmStatusId)))
+        throw HttpError.conflict('По заявке есть отказ или отмена.');
+      await linkSupplierOrder(tx, order, change, actor.userId);
+      return { recorded: false };
+    }
     const now = new Date();
     if (change.action === 'TASK') {
       const next = change.taskStatus;

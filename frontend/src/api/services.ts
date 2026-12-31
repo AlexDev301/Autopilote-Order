@@ -121,6 +121,7 @@ export const authApi = {
 
 // ── Задания ────────────────────────────────────────────────────────────────
 export type ManualChange = {updatedAt: string} & (
+  {action:'LINK';supplierId:number;supplierOrderId:string} |
   {action:'TASK';taskStatus:'COMPLETED'|'FAILED'|'CANCELED'} |
   {action:'CRM';crmStatusId:number} |
   {action:'REFUSAL';shipment:'BEFORE'|'AFTER'|'UNKNOWN';crmStatusId?:number}

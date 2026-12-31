@@ -22,7 +22,7 @@ const cancellations: Record<string, string> = {
   DONE: 'Поставщик подтвердил отмену',
   MANUAL: 'Автоотмена не подтверждена. Проверьте кабинет поставщика.'
 };
-type Action = ManualChange['action'];
+type Action = Exclude<ManualChange['action'], 'LINK'>;
 type Shipment = keyof typeof stages;
 type Task = Extract<ManualChange, { action: 'TASK' }>['taskStatus'];
 const titles = { TASK: 'Изменить статус задания', CRM: 'Изменить статус в SalesDrive', REFUSAL: 'Зафиксировать отказ' };

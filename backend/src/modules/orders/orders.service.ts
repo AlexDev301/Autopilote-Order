@@ -411,18 +411,22 @@ async function assignCommentVariant(orderId: number) {
 
 /** Настройки мониторинга поставщика и есть ли у него шаблон «Ожидание ТТН» */
 async function monitorSettings(supplierId: number | null | undefined) {
-  const defaults = { ttnWaitHours: 72, ttnCheckIntervalMin: 30, statusCheckIntervalMin: 60, hasTtnTemplate: false };
+  const defaults = { payment: null, ttnWaitHours: 72, ttnCheckIntervalMin: 30, statusCheckIntervalMin: 60, hasTtnTemplate: false };
   if (!supplierId) return defaults;
   const s = await prisma.supplier.findUnique({
     where: { id: supplierId },
-    select: { ttnWaitHours: true, ttnCheckIntervalMin: true, statusCheckIntervalMin: true, apiMonitor: true, apiProvider: true, apiToken: true }
+    select: {
+      ttnWaitHours: true, ttnCheckIntervalMin: true, statusCheckIntervalMin: true,
+      apiMonitor: true, apiProvider: true, apiToken: true,
+      name: true, paymentMode: true, paymentNote: true, paymentTicketExclusions: true
+    }
   });
   if (!s) return defaults;
-  const { apiMonitor, apiProvider, apiToken, ...rest } = s;
+  const { apiMonitor, apiProvider, apiToken, name, paymentMode, paymentNote, paymentTicketExclusions, ...rest } = s;
   // ТТН ищет шаблон «Ожидание ТТН» или API поставщика - тогда ждём ttnWaitHours
   const byApi = apiMonitor && Boolean(apiProvider && apiToken);
   const tpl = byApi ? 1 : await prisma.supplierTemplate.count({ where: { supplierId, kind: 'TTN', isActive: true } });
-  return { ...rest, hasTtnTemplate: tpl > 0 };
+  return { ...rest, hasTtnTemplate: tpl > 0, payment: { name, paymentMode, paymentNote, paymentTicketExclusions } };
 }
 
 const CLAIM_CONFLICT = 'Задание взято другим исполнителем или уже закрыто';
@@ -497,17 +501,29 @@ async function mergeBasVars(id: number, vars: Record<string, unknown>) {
 }
 
 /** Оплата поставщику по реквизитам: заказ оформлен - напомнить оператору оплатить */
-async function remindSupplierPayment(order: OrderWithRelations, vars: Record<string, unknown> | undefined) {
-  if (order.supplier?.paymentMode !== 'REQUISITES') return;
+type PlacementPayment = NonNullable<Awaited<ReturnType<typeof monitorSettings>>['payment']>;
+
+async function paymentReminderFor(payment: PlacementPayment | null, crmId: number | null) {
+  if (payment?.paymentMode !== 'REQUISITES') return null;
+  const tokens = payment.paymentTicketExclusions;
+  // Не подавляем напоминание при неизвестном способе оплаты или удалённой группе.
+  if (crmId !== null && tokens.length) {
+    const groups = tokens.some(t => t.startsWith('group:')) ? (await settings.get('methodGroups')).payment : [];
+    if (settings.matchesMethod(tokens, crmId, groups)) return null;
+  }
+  return payment;
+}
+
+async function remindSupplierPayment(order: OrderWithRelations, supplier: PlacementPayment, vars: Record<string, unknown>) {
   const details = vars?.paymentDetails ?? vars?.requisites;
   const amount = vars?.paymentAmount ?? vars?.amount;
   await tickets.raise({
-    title: `Оплатить поставщику ${order.supplier.name ?? ''}: заказ CRM #${order.originalId}`.trim(),
+    title: `Оплатить поставщику ${supplier.name ?? ''}: заказ CRM #${order.originalId}`.trim(),
     message: [
       'Заказ оформлен у поставщика, оплата по реквизитам.',
       amount !== undefined && amount !== null ? `Сумма: ${String(amount)}` : null,
       details ? `Реквизиты (прочитал исполнитель): ${String(details)}` : null,
-      order.supplier.paymentNote ? `Из настроек поставщика: ${order.supplier.paymentNote}` : null
+      supplier.paymentNote ? `Из настроек поставщика: ${supplier.paymentNote}` : null
     ]
       .filter(Boolean)
       .join('\n'),
@@ -572,6 +588,7 @@ export async function reportPlacement(id: number, dto: PlacementResultDto, auth:
     const supplierId = dto.supplierId ?? order.supplierId;
     const placementMoney = moneyFrom(dto);
     const monitor = await monitorSettings(supplierId);
+    const reminder = await paymentReminderFor(monitor.payment, order.paymentMethod?.crmId ?? null);
     const ttnWaitMs = monitor.hasTtnTemplate ? monitor.ttnWaitHours * 3_600_000 : env.TTN_TIMEOUT_MIN * 60_000;
     const now = Date.now();
     const placedStatus = await settings.ownStatusId('ON_PLACED');
@@ -625,7 +642,7 @@ export async function reportPlacement(id: number, dto: PlacementResultDto, auth:
     await supplierHealth.onPlacementSucceeded(supplierId);
     // По базе товара «нигде не было», а поставщик оформил - звонить не нужно
     await calls.resolveAfterPlacement(prisma, id);
-    await remindSupplierPayment(order, { ...((order.basVars as Record<string, unknown> | null) ?? {}), ...dto.vars });
+    if (reminder) await remindSupplierPayment(order, reminder, { ...((order.basVars as Record<string, unknown> | null) ?? {}), ...dto.vars });
     return getById(id, false, false, auth);
   }
 

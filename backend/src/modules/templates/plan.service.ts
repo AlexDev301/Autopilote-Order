@@ -115,16 +115,9 @@ export function matchWhen(
   },
   groups: { delivery: { key: string; crmIds: number[] }[]; payment: { key: string; crmIds: number[] }[] }
 ): boolean {
-  const inList = (tokens: string[] | undefined, crmId: number | null, list: { key: string; crmIds: number[] }[]) => {
-    if (!tokens?.length) return true;
-    if (crmId === null) return false;
-    return tokens.some(t =>
-      t.startsWith('method:') ? Number(t.slice(7)) === crmId : (list.find(g => g.key === t.slice(6))?.crmIds.includes(crmId) ?? false)
-    );
-  };
   const ok =
-    inList(when.delivery, order.deliveryCrmId, groups.delivery) &&
-    inList(when.payment, order.paymentCrmId, groups.payment) &&
+    (!when.delivery?.length || settings.matchesMethod(when.delivery, order.deliveryCrmId, groups.delivery)) &&
+    (!when.payment?.length || settings.matchesMethod(when.payment, order.paymentCrmId, groups.payment)) &&
     (!when.supplierPayment?.length || when.supplierPayment.includes(order.supplierPayment)) &&
     (!when.deliveryKind?.length || when.deliveryKind.includes(order.deliveryKind ?? 'UNKNOWN')) &&
     (!when.filled?.length || when.filled.every(k => String(order.values?.[k] ?? '').trim() !== ''));

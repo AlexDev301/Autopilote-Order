@@ -108,6 +108,20 @@ const methodGroup = z.object({
   name: z.string().trim().min(1).max(80),
   crmIds: z.array(z.int().positive()).max(100).default([])
 });
+/** Общая проверка для условий шаблона и исключений из тикетов. Пустой список ничего не выбирает. */
+export function matchesMethod(
+  tokens: string[],
+  crmId: number | null,
+  groups: { key: string; crmIds: number[] }[]
+) {
+  if (crmId === null) return false;
+  return tokens.some(token =>
+    token.startsWith('method:')
+      ? Number(token.slice(7)) === crmId
+      : token.startsWith('group:') && groups.some(g => g.key === token.slice(6) && g.crmIds.includes(crmId))
+  );
+}
+
 const uniqueKeys = (groups: { key: string }[]) => new Set(groups.map(g => g.key)).size === groups.length;
 export const methodGroupsSchema = z.object({
   delivery: z.array(methodGroup).max(50).default([]).refine(uniqueKeys, 'Ключи групп доставки повторяются'),

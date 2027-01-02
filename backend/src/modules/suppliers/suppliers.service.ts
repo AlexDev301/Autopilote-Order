@@ -88,6 +88,7 @@ type SupplierDto = {
   skuSuffix?: string | null;
   paymentMode?: 'NONE' | 'BALANCE' | 'REQUISITES';
   paymentNote?: string | null;
+  paymentTicketExclusions?: string[];
   trackBalance?: boolean;
   checkCrmBeforeSubmit?: boolean;
   codBalanceRequired?: boolean | null;

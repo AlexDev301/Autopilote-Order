@@ -23,6 +23,12 @@ const supplierExtra = {
   skuSuffix: z.string().trim().max(100).nullable().optional(),
   // NONE - при заказе не платим; BALANCE - списывается с баланса у поставщика; REQUISITES - платим по реквизитам
   paymentMode: z.enum(['NONE', 'BALANCE', 'REQUISITES']).optional(),
+  paymentTicketExclusions: z
+    .array(z.string().regex(/^(?:method:[1-9]\d{0,9}|group:[a-z0-9_-]{1,40})$/, 'Ожидается method:<ID> или group:<ключ>')
+      .refine(t => !t.startsWith('method:') || Number(t.slice(7)) <= 2147483647, 'Слишком большой ID способа оплаты'))
+    .max(150)
+    .transform(values => [...new Set(values)])
+    .optional(),
   // Реквизиты / условия оплаты (видны в плане BAS и в тикете «оплатить поставщику»)
   paymentNote: z.string().trim().max(2000).nullable().optional(),
   // Вести баланс кабинета поставщика: BAS присылает баланс и списания, панель показывает их

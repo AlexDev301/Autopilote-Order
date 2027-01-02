@@ -29,6 +29,8 @@ model Supplier {
   skuSuffix        String?            @map("sku_suffix")
   // Оплата поставщику: NONE - не платим при заказе, BALANCE - с баланса, REQUISITES - по реквизитам
   paymentMode      String             @default("NONE") @map("payment_mode")
+  // Исключения из напоминания об оплате по реквизитам (method:<crmId> или group:<key>).
+  paymentTicketExclusions String[] @default([]) @map("payment_ticket_exclusions")
   // Реквизиты / условия оплаты
   paymentNote      String?            @map("payment_note")
   // Баланс в кабинете поставщика: вести ли (показывается на странице поставщиков), последнее значение от BAS

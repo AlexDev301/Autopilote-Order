@@ -203,6 +203,37 @@ describe.skipIf(!HAS_TEST_DB)('Блоки шаблона: сохранение �
     expect(item?.supplierIssue).toBe('OUT_OF_STOCK');
   });
 
+  it.each([
+    ['группа наложенного платежа', ['group:unpaid'], 3, false],
+    ['оплата на IBAN', ['group:unpaid'], 9, true],
+    ['точный ID CRM', ['method:3'], 3, false],
+    ['локальный ID не является ID CRM', ['method:1'], 3, true],
+    ['сочетание группы и способа', ['group:unpaid', 'method:9'], 9, false],
+    ['нет способа оплаты', ['group:unpaid'], null, true],
+    ['группа удалена', ['group:removed'], 3, true],
+    ['очищенный список', [], 3, true]
+  ] as const)('исключения из тикетов оплаты — %s', async (_, exclusions, paymentId, expected) => {
+    const { order, supplier } = await setup();
+    const suppliers = await import('@/modules/suppliers/suppliers.service');
+    await settings.update('methodGroups', { payment: [{ key: 'unpaid', name: 'Наложенный платёж', crmIds: [3] }] });
+    await suppliers.update(supplier.id, { paymentMode: 'REQUISITES', paymentTicketExclusions: ['method:3'] });
+    await suppliers.update(supplier.id, { paymentTicketExclusions: [...exclusions] });
+    const saved = await suppliers.update(supplier.id, { paymentNote: 'IBAN' });
+    expect(saved.paymentTicketExclusions).toEqual(exclusions);
+    if (paymentId !== 3) {
+      const method = paymentId === null ? null : await prisma.paymentMethod.create({ data: { name: 'IBAN', crmId: paymentId } });
+      await prisma.order.update({ where: { id: order.id }, data: { paymentMethodId: method?.id ?? null } });
+    }
+    const claimed = await orders.claimNext({}, undefined);
+    const token = (claimed as unknown as { claimToken: string }).claimToken;
+    const dto = { success: true, claimToken: token, supplierOrderId: 'S-55', retryable: false, submitted: true };
+    await orders.reportPlacement(order.id, dto, undefined);
+    await orders.reportPlacement(order.id, dto, undefined);
+    const updated = await prisma.order.findUniqueOrThrow({ where: { id: order.id } });
+    expect(updated).toMatchObject({ taskStatus: 'WAITING_TTN', supplierOrderId: 'S-55' });
+    expect(await prisma.ticket.count({ where: { dedupeKey: `order:${order.id}:supplier-payment` } })).toBe(expected ? 1 : 0);
+  });
+
   it('оплата по реквизитам: после оформления - тикет «Оплатить поставщику» с реквизитами от BAS', async () => {
     const { order, supplier } = await setup();
     await prisma.supplier.update({ where: { id: supplier.id }, data: { paymentMode: 'REQUISITES', paymentNote: 'Оплата в течение дня' } });

@@ -23,7 +23,7 @@ import { zod4Resolver } from 'mantine-form-zod-resolver';
 import { z } from 'zod';
 
 import { qk } from '@/api/query-keys';
-import { dictionariesApi, suppliersApi } from '@/api/services';
+import { dictionariesApi, settingsApi, suppliersApi } from '@/api/services';
 import type { Supplier, SupplierDto, SupplierTtnMode } from '@/api/types';
 import { getFieldErrors } from '@/lib/errors';
 import { SUPPLIER_TTN_MODE, toSelectData } from '@/lib/labels';
@@ -50,6 +50,7 @@ const supplierSchema = z.object({
   skuSuffix: z.string().trim().max(100),
   lookupSupplierId: z.number().int().positive('Больше 0').nullable(),
   paymentMode: z.enum(['NONE', 'BALANCE', 'REQUISITES']),
+  paymentTicketExclusions: z.array(z.string()).max(150, 'Выберите не больше 150 исключений'),
   paymentNote: z.string().trim().max(2000),
   checkCrmBeforeSubmit: z.boolean(),
   trackBalance: z.boolean(),
@@ -89,6 +90,7 @@ function SupplierForm({ supplier, onClose }: { supplier?: Supplier; onClose: () 
       skuSuffix: supplier?.skuSuffix ?? '',
       lookupSupplierId: supplier?.lookupSupplierId ?? null,
       paymentMode: supplier?.paymentMode ?? 'NONE',
+      paymentTicketExclusions: supplier?.paymentTicketExclusions ?? [],
       paymentNote: supplier?.paymentNote ?? '',
       checkCrmBeforeSubmit: supplier?.checkCrmBeforeSubmit ?? false,
       trackBalance: supplier?.trackBalance ?? false,
@@ -107,17 +109,32 @@ function SupplierForm({ supplier, onClose }: { supplier?: Supplier; onClose: () 
   });
 
   const showCod = form.values.trackBalance && form.values.paymentMode === 'BALANCE';
+  const showTickets = form.values.paymentMode === 'REQUISITES';
+  const settings = useQuery({ queryKey: qk.settings.all, queryFn: settingsApi.get, enabled: showTickets });
   const paymentMethods = useQuery({
     queryKey: qk.dictionaries.payment,
     queryFn: dictionariesApi.paymentMethods,
-    enabled: showCod && form.values.codRule !== 'template'
+    enabled: showTickets || (showCod && form.values.codRule !== 'template')
   });
-  const methodOptions = (paymentMethods.data ?? [])
-    .filter(method => method.crmId != null && method.crmId > 0)
-    .map(method => ({ value: String(method.crmId), label: `${method.name} · ID ${method.crmId}` }));
-  for (const value of form.values.codPaymentCrmIds) {
-    if (!methodOptions.some(m => m.value === value)) methodOptions.push({ value, label: `ID ${value}` });
+  const methods = new Map<string, string>();
+  for (const method of paymentMethods.data ?? []) {
+    if (method.crmId != null && method.crmId > 0)
+      methods.set(String(method.crmId), `${method.name} · ID ${method.crmId}`);
   }
+  const exclusions = new Map<string, string>();
+  for (const group of settings.data?.methodGroups.payment ?? []) {
+    const key = 'group:' + group.key;
+    exclusions.set(key, `Группа «${group.name}» · ${key}${group.crmIds.length ? '' : ' (пустая)'}`);
+  }
+  for (const [id, label] of methods) exclusions.set('method:' + id, label);
+  // Сохраняем выбор при недоступности справочника и показываем удалённые группы.
+  for (const value of form.values.paymentTicketExclusions) {
+    if (!exclusions.has(value)) exclusions.set(value, value + ' (нет в списке)');
+  }
+  for (const value of form.values.codPaymentCrmIds) {
+    if (!methods.has(value)) methods.set(value, `ID ${value}`);
+  }
+  const methodOptions = Array.from(methods, ([value, label]) => ({ value, label }));
 
   const save = useMutation({
     mutationFn: (v: SupplierFormValues) => {
@@ -132,6 +149,7 @@ function SupplierForm({ supplier, onClose }: { supplier?: Supplier; onClose: () 
         skuSuffix: v.skuSuffix || null,
         lookupSupplierId: v.lookupSupplierId,
         paymentMode: v.paymentMode,
+        ...(v.paymentMode === 'REQUISITES' && { paymentTicketExclusions: v.paymentTicketExclusions }),
         paymentNote: v.paymentNote || null,
         checkCrmBeforeSubmit: v.checkCrmBeforeSubmit,
         trackBalance: v.trackBalance,
@@ -225,6 +243,19 @@ function SupplierForm({ supplier, onClose }: { supplier?: Supplier; onClose: () 
           description="В шаблоне можно сделать блок для каждого варианта (IF → when.supplierPayment)"
           {...form.getInputProps('paymentMode')}
         />
+        {showTickets && (
+          <MultiSelect
+            label="Не создавать тикет «Оплатить поставщику»"
+            description="Выберите способы оплаты или группы из CRM. Если список пуст, напоминание появится после каждого оформления."
+            placeholder="Выберите исключения"
+            data={Array.from(exclusions, ([value, label]) => ({ value, label }))}
+            searchable
+            clearable
+            maxValues={150}
+            nothingFoundMessage={paymentMethods.isPending || settings.isPending ? 'Загрузка…' : 'Нет подходящих способов или групп'}
+            {...form.getInputProps('paymentTicketExclusions')}
+          />
+        )}
         {form.values.paymentMode !== 'NONE' && (
           <Textarea
             label={form.values.paymentMode === 'REQUISITES' ? 'Реквизиты / условия оплаты' : 'Заметка по оплате'}
@@ -232,7 +263,7 @@ function SupplierForm({ supplier, onClose }: { supplier?: Supplier; onClose: () 
             minRows={2}
             description={
               form.values.paymentMode === 'REQUISITES'
-                ? 'После оформления заказа появится тикет «Оплатить поставщику» с этой заметкой и реквизитами, если их прочитал исполнитель'
+                ? 'В тикете будут эта заметка и реквизиты, если их прочитал исполнитель.'
                 : undefined
             }
             {...form.getInputProps('paymentNote')}

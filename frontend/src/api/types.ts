@@ -421,6 +421,7 @@ export interface Supplier {
   /** ID поставщика в базе товаров (supplier_id товара): по нему проверка по базе назначает поставщика задания */
   lookupSupplierId: number | null;
   paymentMode: SupplierPaymentMode;
+  paymentTicketExclusions: string[];
   paymentNote: string | null;
   /** Вести баланс кабинета: BAS присылает баланс и списания */
   trackBalance: boolean;
@@ -538,6 +539,7 @@ export interface SupplierDto {
   skuSuffix?: string | null;
   lookupSupplierId?: number | null;
   paymentMode?: SupplierPaymentMode;
+  paymentTicketExclusions?: string[];
   paymentNote?: string | null;
   trackBalance?: boolean;
   checkCrmBeforeSubmit?: boolean;
